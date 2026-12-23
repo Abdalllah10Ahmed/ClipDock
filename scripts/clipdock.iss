@@ -63,6 +63,7 @@ Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\{#ProductExeName}"; Tasks
 ; clipdock:// links, which the browser button opens.
 Root: HKCU; Subkey: "Software\Classes\clipdock"; ValueType: string; ValueName: ""; ValueData: "URL:{#ProductName}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\clipdock"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\clipdock\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#ProductName}"
 Root: HKCU; Subkey: "Software\Classes\clipdock\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#ProductExeName}"" ""%1"""
 ; The second line takes the entry away again when the box is not ticked.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#ProductName}"; ValueData: """{app}\{#ProductExeName}"""; Flags: uninsdeletevalue; Tasks: openatsignin

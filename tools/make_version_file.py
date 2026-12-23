@@ -69,8 +69,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--description",
-        default="Desktop downloader for video, audio and subtitles",
-        help="FileDescription shown in file Properties",
+        default="ClipDock",
+        help="FileDescription, which Windows and browsers show as the program's name",
     )
     parser.add_argument(
         "--check",

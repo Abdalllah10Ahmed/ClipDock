@@ -29,6 +29,8 @@ _HTMINBUTTON, _HTMAXBUTTON, _HTCLOSE = 8, 9, 20
 _BUTTONS = (_HTMINBUTTON, _HTMAXBUTTON, _HTCLOSE)
 _DARK_MODE, _BACKDROP = 20, 38
 _FRAME_CHANGED = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020
+_TOPMOST, _NOT_TOPMOST = -1, -2
+_ONLY_ORDER = 0x0001 | 0x0002 | 0x0010 | 0x0040
 
 
 def supports_glass() -> bool:
@@ -93,6 +95,32 @@ class FramedWindow(QWidget):
         if self._native:
             self._apply()
             self._user32.SetWindowPos(wintypes.HWND(int(self.winId())), None, 0, 0, 0, 0, _FRAME_CHANGED)
+
+    def come_forward(self) -> None:
+        """Show the window in front of all others, whatever it was doing."""
+
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized | Qt.WindowState.WindowActive)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        if QGuiApplication.platformName() == "windows":
+            QTimer.singleShot(80, self._insist)
+
+    def _insist(self) -> None:
+        """Windows keeps a program back that it thinks nobody asked for.
+
+        It then only blinks in the taskbar.  Placing a window above the others
+        is always allowed, so the window is at least there to be seen.
+        """
+
+        user32, window = ctypes.windll.user32, wintypes.HWND(int(self.winId()))
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        if user32.GetForegroundWindow() == window.value or not self.isVisible():
+            return
+        user32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, *[ctypes.c_int] * 4, wintypes.UINT)
+        for place in (_TOPMOST, _NOT_TOPMOST):
+            user32.SetWindowPos(window, wintypes.HWND(place), 0, 0, 0, 0, _ONLY_ORDER)
+        user32.SetForegroundWindow(window)
 
     # ---------------------------------------------------------------- buttons
 

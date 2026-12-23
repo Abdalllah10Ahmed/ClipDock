@@ -16,7 +16,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return run_check(arguments[1])
 
-    from .core.browser_button import link_from
+    from .core.browser_button import THIS_PAGE, UNREAD, link_from, link_to
 
     if "--check" in arguments:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -27,9 +27,19 @@ def main(argv: list[str] | None = None) -> int:
 
             return self_check("--allow-missing-ffmpeg" in arguments)
 
+    from .core.instance import hand_over
+
+    link, message = next((found for argument in arguments if (found := link_from(argument))), ""), "show"
+    if any(argument.rstrip("/") == THIS_PAGE for argument in arguments):
+        from .core.address_bar import page_in_front
+
+        link, message = page_in_front(), UNREAD
+    if hand_over(link_to(link) if link else message):
+        return 0
+
     from .gui.app import run
 
-    return run(next((found for argument in arguments if (found := link_from(argument))), ""))
+    return run(link, unread=not link and message == UNREAD)
 
 
 if __name__ == "__main__":

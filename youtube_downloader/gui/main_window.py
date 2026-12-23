@@ -219,20 +219,20 @@ class MainWindow(frame.FramedWindow):
         elif isinstance(focused, QLineEdit):
             focused.paste()
 
-    def receive(self, link: str) -> None:
+    def receive(self, link: str, unread: bool = False) -> None:
         """A link from the browser button, or from starting ClipDock twice.
 
         It is only read.  Saving still takes a press of Download, because any
         web page could open such a link.
         """
 
-        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        self.come_forward()
         if link:
             self.go("all")
             self.composer.take(link)
+        elif unread:
+            self.go("all")
+            self._say("unread", "The address of that page could not be read. Copy it in the browser, then press Ctrl+V here.", "", None)
 
     @staticmethod
     def _dropped_text(data: Any) -> str:

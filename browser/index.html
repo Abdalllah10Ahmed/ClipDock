@@ -3,32 +3,61 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Browser button for ClipDock</title>
+<link rel="icon" href="data:image/png;base64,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">
 <style>
-  :root { color-scheme: light dark; --text: #1b1f27; --muted: #5d6472; --page: #f1f2f5; --card: #fff; --line: #e3e5ea; --accent: #3a5bd0; }
-  @media (prefers-color-scheme: dark) { :root { --text: #e8eaee; --muted: #a4abb8; --page: #17191d; --card: #24282f; --line: #31363f; --accent: #4766d6; } }
+  :root { color-scheme: light dark; --text: #1b1f27; --muted: #5d6472; --page: #f1f2f5; --card: #fff; --line: #e3e5ea; --field: #f1f2f5; --accent: #3a5bd0; }
+  @media (prefers-color-scheme: dark) { :root { --text: #e8eaee; --muted: #a4abb8; --page: #17191d; --card: #24282f; --line: #31363f; --field: #1b1e24; --accent: #4766d6; } }
   body { margin: 0; background: var(--page); color: var(--text); font: 16px/1.55 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
-  main { max-width: 620px; margin: 0 auto; padding: 56px 24px; }
+  main { max-width: 640px; margin: 0 auto; padding: 56px 24px; }
   h1 { font-size: 26px; font-weight: 600; margin: 0 0 8px; }
+  h2 { font-size: 18px; font-weight: 600; margin: 0 0 6px; display: flex; align-items: center; gap: 10px; }
+  h2 img { width: 22px; height: 22px; }
   p { margin: 0 0 16px; color: var(--muted); }
-  ol { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px 24px 20px 44px; margin: 28px 0; }
-  li + li { margin-top: 20px; }
-  .button { display: inline-block; margin-top: 10px; padding: 9px 18px; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; text-decoration: none; cursor: grab; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 22px 24px 8px; margin: 20px 0; }
+  ol { margin: 0 0 16px; padding-left: 20px; }
+  li + li { margin-top: 10px; }
+  .button { display: inline-block; margin: 0 0 14px; padding: 9px 18px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; text-decoration: none; cursor: grab; }
+  .path { display: flex; gap: 8px; margin: 8px 0 0; }
+  .path code { flex: 1; min-width: 0; overflow-wrap: anywhere; background: var(--field); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; font: 13px/1.5 Consolas, monospace; }
+  .path button { border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; font-size: 14px; padding: 0 14px; cursor: pointer; }
   kbd { border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; font: inherit; font-size: 14px; }
 </style>
 <main>
   <h1>Send any page to ClipDock</h1>
-  <p>Add one button to your bookmarks bar. No extension, and nothing runs until you click it.</p>
-  <ol>
-    <li>Show the bookmarks bar with <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>B</kbd>.</li>
-    <li>Drag this button onto it:<br>
-      <a class="button" href="javascript:location.href='clipdock://add?url='+encodeURIComponent(location.href)">Save with ClipDock</a></li>
-    <li>On a page with a video, click it. The first time, your browser asks whether to open ClipDock. Say yes.</li>
-  </ol>
+  <p>Put a button in your bookmarks bar and click it on a page with a video. Choose one of the two.
+     <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>B</kbd> shows the bar.</p>
+
+  <section>
+    <h2>The quick one</h2>
+    <p>Drag this onto the bar:</p>
+    <a class="button" href="javascript:location.href='clipdock://add?url='+encodeURIComponent(location.href)">Save with ClipDock</a>
+    <p>Your browser asks before it opens ClipDock, and can remember your answer for each site.
+       It shows a globe instead of a logo, because browsers give this kind of button no picture.</p>
+  </section>
+
+  <section>
+    <h2><img alt="" src="data:image/png;base64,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">The one with the logo</h2>
+    <ol>
+      <li>Press <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd>, open the menu <b>&#8942;</b> at the top right and choose <b>Import bookmarks</b>.</li>
+      <li>Paste this as the file name:
+        <span class="path"><code id="file"></code><button type="button" id="copy">Copy</button></span></li>
+      <li>Drag <b>ClipDock</b> out of the new folder <b>Imported</b> onto the bar.</li>
+    </ol>
+    <p>With this one the browser asks every time. ClipDock reads the page's address from the address bar when you click, and only then.</p>
+  </section>
+
   <p>ClipDock opens with the link already read. Nothing is saved until you press Download there.</p>
   <p>Prefer a toolbar button and a right-click menu? The folder this page is in also holds an extension for Chrome, Edge and Brave.
      Open <kbd>chrome://extensions</kbd> in any of them, turn on Developer mode, choose Load unpacked and pick the <b>extension</b> folder.</p>
 </main>
 <script>
   document.querySelector(".button").addEventListener("click", event => event.preventDefault());
+  const here = decodeURIComponent(location.pathname).replace(/^\/+/, "").replace(/[^\/]*$/, "");
+  const file = document.querySelector("#file"), copy = document.querySelector("#copy");
+  file.textContent = (here + "ClipDock button.html").replaceAll("/", "\\");
+  copy.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(file.textContent);
+    copy.textContent = "Copied";
+  });
 </script>
 </html>

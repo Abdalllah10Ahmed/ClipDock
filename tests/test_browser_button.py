@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import re
 import subprocess
@@ -10,7 +11,8 @@ from unittest import mock
 from urllib.parse import quote
 
 from tests.gui_support import application, wait
-from youtube_downloader.core import browser_button
+from youtube_downloader import cli
+from youtube_downloader.core import address_bar, browser_button, instance
 from youtube_downloader.gui.app import OnlyOne
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,24 +75,65 @@ class RegistrationTests(unittest.TestCase):
             self.assertTrue(browser_button.is_registered())
             command = registry.keys[r"Software\Classes\clipdock\shell\open\command"][""]
             self.assertRegex(command, r'^".+" .*"%1"$')
+            self.assertEqual(registry.keys[r"Software\Classes\clipdock\shell\open"]["FriendlyAppName"], "ClipDock")
             browser_button.unregister()
             self.assertEqual(registry.keys, {})
+
+    def test_an_entry_of_an_earlier_version_gets_its_name(self) -> None:
+        registry = FakeRegistry()
+        with mock.patch.dict("sys.modules", winreg=registry):
+            browser_button.refresh()
+            self.assertEqual(registry.keys, {}, "nobody asked for the browser button")
+            browser_button.register()
+            registry.keys.pop(r"Software\Classes\clipdock\shell\open")
+            browser_button.refresh()
+            self.assertEqual(registry.keys[r"Software\Classes\clipdock\shell\open"]["FriendlyAppName"], "ClipDock")
 
 
 class HandOverTests(unittest.TestCase):
     def test_a_second_start_passes_its_link_to_the_first(self) -> None:
         application()
         first, received = OnlyOne("ClipDock-test"), []
-        self.assertFalse(first.hand_over(""), "nothing is running yet")
-        first.called.connect(received.append)
+        self.assertFalse(instance.hand_over("show", "ClipDock-test"), "nothing is running yet")
+        first.called.connect(lambda link, unread: received.append((link, unread)))
         first.listen()
 
         # A process of its own, because that is what a second start is.
-        code = "import sys; from PySide6.QtCore import QCoreApplication; app = QCoreApplication([]); from youtube_downloader.gui.app import OnlyOne; sys.exit(not OnlyOne('ClipDock-test').hand_over(sys.argv[1]))"
-        for text, expected in (("clipdock://add?url=https%3A%2F%2Fyoutu.be%2Fabc%3Ft%3D3", "https://youtu.be/abc?t=3"), ("run something", "")):
+        code = "import sys; from youtube_downloader.core.instance import hand_over; done = hand_over(sys.argv[1], 'ClipDock-test'); sys.exit(not done or 'PySide6' in sys.modules)"
+        for text, expected in ((browser_button.link_to("https://youtu.be/abc?t=3"), ("https://youtu.be/abc?t=3", False)), ("run something", ("", False)), (browser_button.UNREAD, ("", True))):
             second = subprocess.Popen([sys.executable, "-c", code, text], cwd=ROOT)
             self.assertTrue(wait(lambda: second.poll() is not None, 20))
             self.assertEqual((second.returncode, received.pop()), (0, expected))
+
+    def test_the_second_start_does_not_load_the_window(self) -> None:
+        with mock.patch("youtube_downloader.core.instance.hand_over", return_value=True) as handed, mock.patch("youtube_downloader.gui.app.run", side_effect=AssertionError("opened")):
+            self.assertEqual(cli.main([browser_button.link_to("https://youtu.be/abc")]), 0)
+        self.assertEqual(browser_button.link_from(handed.call_args.args[0]), "https://youtu.be/abc")
+
+
+class AddressBarTests(unittest.TestCase):
+    def handed(self, page: str) -> str:
+        with mock.patch("youtube_downloader.core.instance.hand_over", return_value=True) as handed, mock.patch("youtube_downloader.core.address_bar.page_in_front", return_value=page):
+            self.assertEqual(cli.main([browser_button.THIS_PAGE]), 0)
+        return handed.call_args.args[0]
+
+    def test_the_button_with_the_logo_sends_the_page_in_front(self) -> None:
+        self.assertEqual(browser_button.link_from(self.handed("https://youtu.be/abc")), "https://youtu.be/abc")
+
+    def test_an_address_that_cannot_be_read_is_said(self) -> None:
+        self.assertEqual(self.handed(""), browser_button.UNREAD)
+
+    def test_an_address_bar_leaves_the_beginning_out(self) -> None:
+        for shown, address in (
+            ("youtube.com/watch?v=abc&t=3", "https://youtube.com/watch?v=abc&t=3"), ("https://www.example.com/a", "https://www.example.com/a"), ("http://example.com", "http://example.com/"),
+            ("funny cat videos", ""), ("cats", ""), ("chrome://settings", ""), ("about:blank", ""), ("", ""),
+        ):
+            self.assertEqual(address_bar.page_address(shown), address, shown)
+
+    def test_looking_for_a_browser_never_fails(self) -> None:
+        # Without looking at the windows of whoever runs the tests.
+        with mock.patch.object(address_bar, "_windows", return_value=[]):
+            self.assertEqual(address_bar.page_in_front(0.0), "")
 
 
 class PageTests(unittest.TestCase):
@@ -98,6 +141,11 @@ class PageTests(unittest.TestCase):
         for name in ("browser/index.html", "browser/extension/background.js"):
             text = (ROOT / name).read_text(encoding="utf-8")
             self.assertRegex(text, re.escape(f"{browser_button.SCHEME}://add?url="))
+
+    def test_the_button_to_import_has_the_logo(self) -> None:
+        text = (ROOT / "browser/ClipDock button.html").read_text(encoding="utf-8")
+        self.assertIn(f'HREF="{browser_button.THIS_PAGE}"', text)
+        self.assertEqual(base64.b64decode(re.search(r"base64,([^\"]+)", text)[1]), (ROOT / "assets/app-16.png").read_bytes())
 
     def test_the_extension_asks_for_no_access_to_pages(self) -> None:
         manifest = json.loads((ROOT / "browser/extension/manifest.json").read_text(encoding="utf-8"))

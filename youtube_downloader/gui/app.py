@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import getpass
-import hashlib
 import sys
-from urllib.parse import quote
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QIcon
@@ -13,6 +10,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
 from ..core.binaries import find_ffmpeg, find_icon, find_quickjs
+from ..core import browser_button, instance
 from ..core.browser_button import link_from
 from ..core.logging_setup import configure_logging
 from ..core.network import prefer_answering_addresses
@@ -21,14 +19,11 @@ from .main_window import APP_NAME, MainWindow
 _HELLO_LIMIT = 8192
 
 
-def _channel() -> str:
-    return "ClipDock-" + hashlib.sha256(getpass.getuser().encode("utf-8")).hexdigest()[:16]
-
-
 class OnlyOne(QObject):
-    """Lets a second start hand its link to the window that is already open."""
+    """Receives what a second start hands over to the window that is open."""
 
-    called = Signal(str)
+    # A link, and whether there should have been one.
+    called = Signal(str, bool)
 
     def __init__(self, channel: str) -> None:
         super().__init__()
@@ -36,20 +31,6 @@ class OnlyOne(QObject):
         self._server = QLocalServer(self)
         self._server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self._server.newConnection.connect(self._answer)
-
-    def hand_over(self, link: str) -> bool:
-        """Pass a link to a running ClipDock.  False when there is none."""
-
-        socket = QLocalSocket()
-        socket.connectToServer(self._channel)
-        if not socket.waitForConnected(400):
-            return False
-        socket.write((link or "show").encode("utf-8"))
-        socket.waitForBytesWritten(1000)
-        # Leaving before the other side has read it would lose the link.
-        socket.waitForReadyRead(5000)
-        socket.disconnectFromServer()
-        return True
 
     def listen(self) -> None:
         QLocalServer.removeServer(self._channel)
@@ -68,7 +49,7 @@ class OnlyOne(QObject):
             socket.write(b"ok")
             socket.flush()
             # Checked again: another program could connect here as well.
-            self.called.emit(link_from(text))
+            self.called.emit(link_from(text), text == browser_button.UNREAD)
 
 
 def _application() -> QApplication:
@@ -86,12 +67,11 @@ def _application() -> QApplication:
     return app
 
 
-def run(link: str = "") -> int:
+def run(link: str = "", *, unread: bool = False) -> int:
     app = _application()
-    only = OnlyOne(_channel())
-    if only.hand_over(f"clipdock://add?url={quote(link, safe='')}" if link else ""):
-        return 0
+    only = OnlyOne(instance.channel())
     only.listen()
+    browser_button.refresh()
     prefer_answering_addresses()
     log = configure_logging()
     log.logger.info("application_started")
@@ -100,8 +80,9 @@ def run(link: str = "") -> int:
         only.called.connect(window.receive)
         window.show()
         window.begin()
-        if link:
-            window.receive(link)
+        if link or unread:
+            # Started by the browser button, so it should end in front of the browser.
+            window.receive(link, unread)
         return app.exec()
     finally:
         log.logger.info("application_stopped")
