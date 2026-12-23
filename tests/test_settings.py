@@ -1,9 +1,4 @@
-"""The settings file must never be the reason the program fails to start.
-
-These are the paths a real machine hits and a developer never does: no file
-yet, a half-written file, a hand-edited file, a directory that cannot be
-written.  Each one has to end with the application running on its defaults.
-"""
+"""The settings file must never be the reason the program fails to start."""
 
 from __future__ import annotations
 

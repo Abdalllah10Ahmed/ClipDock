@@ -1,3 +1,3 @@
-"""ClipDock: a desktop downloader for video, audio, thumbnails, and captions from popular sites, with no-watermark downloads when a clean source is available."""
+"""ClipDock: save videos, music, thumbnails and subtitles from a link."""
 
-__version__ = "0.5.3"
+__version__ = "0.6.0"

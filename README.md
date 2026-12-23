@@ -1,99 +1,66 @@
 # ClipDock
 
-<p align="center">
-  <a href="https://github.com/Abdalllah10Ahmed/ClipDock/actions/workflows/ci.yml"><img src="https://github.com/Abdalllah10Ahmed/ClipDock/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/Abdalllah10Ahmed/ClipDock/releases"><img src="https://img.shields.io/github/downloads/Abdalllah10Ahmed/ClipDock/total" alt="Downloads" /></a>
-  <a href="https://github.com/Abdalllah10Ahmed/ClipDock/releases/latest"><img src="https://img.shields.io/github/v/release/Abdalllah10Ahmed/ClipDock" alt="Latest release" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/Abdalllah10Ahmed/ClipDock" alt="License" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6" alt="Platform: Windows 10/11" />
-</p>
+Paste a link, get the file. ClipDock is a Windows app that saves videos, music, subtitles and playlists from the web.
 
-Windows desktop app to download video, audio, thumbnails, and manual captions from popular sites (best-effort, powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp)).
+[![CI](https://github.com/Abdalllah10Ahmed/ClipDock/actions/workflows/ci.yml/badge.svg)](https://github.com/Abdalllah10Ahmed/ClipDock/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/Abdalllah10Ahmed/ClipDock)](https://github.com/Abdalllah10Ahmed/ClipDock/releases/latest)
+[![Licence](https://img.shields.io/github/license/Abdalllah10Ahmed/ClipDock)](LICENSE)
 
-## Table of contents
+![ClipDock with a video ready to download](docs/screenshot.png)
 
-- [Overview](#overview)
-- [Features](#features)
-- [Screenshots](#screenshots)
-- [Install](#install)
-- [Quick start](#quick-start)
-- [Captions & availability](#captions--availability)
-- [Requirements](#requirements)
-- [Run from source](#run-from-source)
-- [Build](#build)
-- [Disclaimer](#disclaimer)
-- [License & third-party notices](#license--third-party-notices)
+## What it does
 
-## Overview
+- **Knows what you pasted.** A video, a song, a playlist, a channel or a whole message with links in it: ClipDock works it out and shows the title, the picture and one quality picker.
+- **Saves it the way you want.** Video as MP4, sound as MP3 with tags and cover art, subtitles as SRT or VTT, or just the thumbnail.
+- **Saves only the part you need.** Type 1:20 to 2:45 and that is what you get.
+- **Runs several downloads at once.** Each one can be paused, continued after a restart, or tried again.
+- **Keeps up with the sites.** They change every few weeks. ClipDock can update its download engine by itself, without a new version of the app.
+- **Sits in your browser.** One button sends the page you are looking at to ClipDock.
 
-ClipDock is a Windows 10/11 app for saving publicly accessible media from popular yt-dlp-supported sites. It supports video (MP4), audio (MP3), thumbnails, and author-provided/manual captions (SRT/VTT), plus playlists/collections and mixed-site batch queues where supported. Available formats and options depend on the site and link.
-
-## Features
-
-- **Multi-site (best-effort):** Download from popular yt-dlp-supported sites; available formats and options vary by site/link.
-- **Formats:** Video (MP4), audio (MP3), thumbnails, and author-provided/manual captions (SRT/VTT).
-- **Playlists & batch queue:** Supported playlists/collections and mixed-site queues with per-item progress and results.
-- **Quality options:** Choose available video/audio quality, bitrate, and caption language/format when provided.
-- **Clean variants:** Prefers a no-watermark variant when exposed by the source (no watermark removal claimed or guaranteed).
-- **Convenience:** Drag-and-drop links, remembers window size/position and last download folder, and keeps history with retry/resume where applicable.
-- **Windows-friendly:** Per-user installer (no admin rights) and optional on-demand FFmpeg download only when needed, with your consent.
-- **Themes & updates:** Light/dark themes, optional automatic update checks, and in-app update assistance.
-
-## Screenshots
-
-![ClipDock main window](docs/screenshot.png)
+Six looks: match Windows, Light, Dark, Glass, Dawn and Dusk.
 
 <details>
-<summary>More screenshots</summary>
+<summary>More pictures</summary>
 
-**Playlist mode**
-
-![Playlist mode](docs/screenshot-playlist.png)
-
-**Dark theme (Nord)**
-
-![Nord theme](docs/screenshot-dark.png)
-
-**First-run FFmpeg prompt**
-
-<p align="center">
-  <img src="docs/screenshot-first-run.png" alt="First-run FFmpeg prompt" width="520" />
-</p>
+![A playlist](docs/screenshot-playlist.png)
+![Several downloads](docs/screenshot-downloads.png)
+![The Glass theme](docs/screenshot-glass.png)
 
 </details>
 
 ## Install
 
-1. Download **`ClipDock-Setup.exe`** from the [Releases](https://github.com/Abdalllah10Ahmed/ClipDock/releases/latest) page.
-2. Run the installer (per-user, no administrator rights required).
+Download `ClipDock-Setup.exe` from the [latest release](https://github.com/Abdalllah10Ahmed/ClipDock/releases/latest) and run it. It installs for you only and does not need an administrator.
 
-**Notes**
-- The installer is not code-signed, so Windows SmartScreen may warn you. Click **More info → Run anyway** if you trust the source.
-- On first run, ClipDock checks for FFmpeg. If it is missing, it may offer a one-time download/install (needed for merging, conversion, and some MP3 features). You can decline and still use features that do not require it.
+- The installer is not signed, because certificates cost money every year. Windows will say it does not know the publisher; choose **More info**, then **Run anyway**.
+- Joining video with sound, and making MP3s, needs FFmpeg. If your computer does not have it, ClipDock offers to download it (about 190 MB, once).
 
-## Quick start
+Windows 10 or 11, 64-bit. The Glass theme needs Windows 11.
 
-1. Paste a supported URL (or a playlist/collection URL in **Playlist** mode, or multiple links in **Batch queue**).
-2. Click **Fetch details** (single/playlist modes).
-3. Choose a mode: **Video (MP4)**, **Audio (MP3)**, **Thumbnail**, **Subtitles**, **Playlist**, or **Batch queue**.
-4. Pick available quality/format/bitrate/language options (options depend on the site and link).
-5. Choose an output folder and click **Download**.
+## Which sites work
 
-## Captions & availability
+Most of them. ClipDock uses [yt-dlp](https://github.com/yt-dlp/yt-dlp), which knows over a thousand sites, and looks for the video in the page itself when yt-dlp has no answer. [docs/SITES.md](docs/SITES.md) lists the sites that were tried with a real link, what worked, and what did not.
 
-- **Manual captions only:** ClipDock supports author-provided/manual captions (SRT/VTT). Auto-generated captions are not included.
-- **Availability varies:** Caption tracks, languages, formats, and media quality depend on the source site/link and extractor support.
-- **Not all links work:** Private, removed, age/region-restricted, DRM-protected, or otherwise unavailable items may fail. In playlists/batches, failures are reported per item where possible.
+These never will, or not without help from you:
 
-## Requirements
+- **Netflix, Spotify, Disney+ and similar.** They encrypt everything (DRM). ClipDock says so and stops.
+- **Private, members-only and age-restricted posts** need you to be signed in. Settings can use your Firefox sign-in or a cookies file. Chrome and Edge do not let other programs read theirs on Windows.
+- **Sites that test for a real browser**, such as IMDb or Newgrounds, turn ClipDock away.
+- **Live streams** can be saved once they have ended.
 
-- Windows 10/11 (x64)
-- Internet access for supported sites
-- Python 3.10–3.14 (only needed when running from source)
+When a link fails, ClipDock says why, and offers the thing that helps if there is one.
 
-Runtime dependencies are PySide6 and yt-dlp (bundled in releases). FFmpeg is used for media processing and may be downloaded on demand when needed.
+## The browser button
 
-## Run from source
+Settings, **Browser button**, **Set up** opens a page with a bookmark to drag into your bookmarks bar, and a small extension for Chrome, Edge and Brave. The page is only read, never saved, until you press Download.
+
+## What it sends, and where
+
+ClipDock has no account, no adverts and no tracking. It connects to the site you paste a link from, to GitHub to look for new versions (you can turn that off), and to PyPI or GitHub when you let it update the engine or fetch FFmpeg. The log keeps error types, never links or titles.
+
+## Run it from source
+
+You need Python 3.10 to 3.14.
 
 ```powershell
 git clone https://github.com/Abdalllah10Ahmed/ClipDock.git
@@ -102,25 +69,16 @@ cd ClipDock
 .\scripts\run.ps1
 ```
 
-`setup.ps1` creates `.venv`, installs pinned Python packages, and fetches/verifies bundled binaries.
-
-## Build
-
 ```powershell
-# Windows executable (dist\ClipDock\)
-.\scripts\build_exe.ps1
-
-# Installer (dist\ClipDock-Setup.exe)
-.\scripts\build_installer.ps1
+.\.venv\Scripts\python.exe -m unittest discover -s tests -t .   # tests, offline
+.\.venv\Scripts\python.exe tools\check_sites.py                 # one real link per site
+.\scripts\build_installer.ps1                                   # dist\ClipDock-Setup.exe
 ```
 
-See `scripts/` for additional build options and [dev/CHANGELOG.md](dev/CHANGELOG.md) for release notes.
+[dev/ARCHITECTURE.md](dev/ARCHITECTURE.md) explains how it is put together, and [dev/CHANGELOG.md](dev/CHANGELOG.md) what changed.
 
-## Disclaimer
+## Please
 
-Only download content you own or are authorized to download. You are responsible for complying with applicable laws and the terms of the sites you use. ClipDock does not bypass private, age, region, DRM, or verification controls.
+Only save what you have the right to save. ClipDock does not get around copy protection, paywalls or private accounts.
 
-## License & third-party notices
-
-- ClipDock source: [LICENSE](LICENSE)
-- Third-party components: [dev/THIRD_PARTY_NOTICES.md](dev/THIRD_PARTY_NOTICES.md)
+MIT licensed, see [LICENSE](LICENSE). The parts it is built on have [their own licences](dev/THIRD_PARTY_NOTICES.md).

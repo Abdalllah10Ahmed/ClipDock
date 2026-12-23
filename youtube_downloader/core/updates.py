@@ -1,26 +1,4 @@
-"""Asking GitHub whether a newer ClipDock exists, and fetching it when asked.
-
-The check is a read-only question: one request to the releases endpoint, a
-version comparison, and a description of what answered.  It never downloads
-anything by itself, and the automatic half is still silent when there is nothing
-to report.
-
-Downloading is a separate, explicit decision.  This module can fetch the one
-installer asset the project publishes, verify it, and start it - but only when a
-person chose *Download* in a dialog.  The rules that make that safe are here
-rather than in the window, so they hold for every caller:
-
-* The address must be the project's own release download path, over https.  A
-  redirect is followed only to a GitHub host, and the final address is checked
-  again before a byte is written.
-* The file is written to a temporary name and renamed only once its length (and
-  its SHA-256, when the release publishes one) matches what GitHub said.  A
-  truncated or tampered file is refused rather than run.
-* The size has a ceiling, and the body is streamed in chunks, so a hostile
-  response cannot fill the disk or the process's memory.
-* Cancellation deletes the partial file.  Nothing is installed behind the
-  person's back: the window closes, and the installer starts - visibly.
-"""
+"""Asking GitHub whether a newer ClipDock exists, and fetching it when asked."""
 
 from __future__ import annotations
 
@@ -74,11 +52,7 @@ DOWNLOAD_CHUNK = 256 * 1024
 DEFAULT_TIMEOUT = 8.0
 DOWNLOAD_TIMEOUT = 30.0
 
-# The hosts a redirect may land on.  The first request is always github.com;
-# GitHub then serves the asset from one of its CDN hosts.  It has used
-# objects.githubusercontent.com and github-releases.githubusercontent.com, and
-# now redirects to release-assets.githubusercontent.com, so any subdomain of
-# githubusercontent.com is accepted rather than pinning today's CDN name.
+# The hosts a redirect may land on.
 _ALLOWED_DOWNLOAD_HOSTS = frozenset({"github.com"})
 _ALLOWED_DOWNLOAD_SUFFIXES = (".githubusercontent.com",)
 
@@ -93,13 +67,7 @@ _LOGGER = get_logger()
 
 @dataclass(frozen=True)
 class UpdateCheck:
-    """What one check found, phrased so it can be shown without re-deriving it.
-
-    ``installer_url`` is empty when the release does not publish the expected
-    asset; the dialog then falls back to the release page rather than offering a
-    download that cannot work.  The fields describe the asset, but no download
-    starts unless ``download_update`` is called with this result.
-    """
+    """What one check found, phrased so it can be shown without re-deriving it."""
 
     status: str
     current: str
@@ -132,14 +100,7 @@ class DownloadedUpdate:
 
 
 def parse_version(text: str) -> tuple[int, ...] | None:
-    """Read a version into numbers, or None if it is not one.
-
-    A plain ``1.2.3``, optionally tagged ``v1.2.3``.  Anything carrying a
-    pre-release suffix is refused rather than guessed at: ``0.2.0-rc1`` is not
-    simply older than ``0.2.0`` and it is not simply newer either, and offering
-    someone a candidate build because the comparison was sloppy would be worse
-    than saying nothing.
-    """
+    """Read a version into numbers, or None if it is not one."""
 
     cleaned = text.strip()
     if cleaned[:1] in {"v", "V"}:
@@ -156,12 +117,7 @@ def parse_version(text: str) -> tuple[int, ...] | None:
 
 
 def is_newer(latest: str, current: str) -> bool:
-    """Whether ``latest`` is a higher version than ``current``.
-
-    Missing components count as zero so ``0.2`` and ``0.2.0`` are the same
-    version rather than an update.  The comparison is numeric throughout: as
-    text, ``0.10.0`` sorts below ``0.9.0``, which would offer a downgrade.
-    """
+    """Whether ``latest`` is a higher version than ``current``."""
 
     left = parse_version(latest)
     right = parse_version(current)
@@ -187,12 +143,7 @@ def _read_body(response: object) -> str:
 
 
 def _installer_from_release(payload: Any) -> tuple[str, int, str]:
-    """The installer asset in a release reply as ``(url, size, digest)``.
-
-    Only a URL on the project's own release download path is accepted.  The
-    reply is remote input; the ``browser_download_url`` in it is where an update
-    flows from, so it is checked here rather than trusted and checked later.
-    """
+    """The installer asset in a release reply as ``(url, size, digest)``."""
 
     assets = payload.get("assets") if isinstance(payload, dict) else None
     if not isinstance(assets, list):
@@ -225,12 +176,7 @@ def check_for_updates(
     timeout: float = DEFAULT_TIMEOUT,
     opener: object | None = None,
 ) -> UpdateCheck:
-    """Ask GitHub for the latest release and compare it with ``current``.
-
-    Never raises.  Every failure becomes an ``UNKNOWN`` result with a reason, so
-    an offline machine or a rate-limited one produces an explanation rather than
-    an error dialog, and never a traceback on the way out of a dialog.
-    """
+    """Ask GitHub for the latest release and compare it with ``current``."""
 
     request = urllib.request.Request(
         LATEST_RELEASE_API,
@@ -412,13 +358,7 @@ def download_update(
     timeout: float = DOWNLOAD_TIMEOUT,
     opener: object | None = None,
 ) -> DownloadedUpdate:
-    """Fetch the installer for ``check`` into ``destination_dir``.
-
-    The file is written as a ``.part`` and only becomes the installer once its
-    length matches the release and, when GitHub published one, its SHA-256
-    matches too.  Raises ``CancelledError`` when ``cancel_check`` says stop, and
-    ``DownloadFailure`` with a readable sentence for every other refusal.
-    """
+    """Fetch the installer for ``check`` into ``destination_dir``."""
 
     if not check.can_install:
         raise DownloadFailure(
@@ -548,14 +488,7 @@ def download_update(
 
 
 def launch_installer(path: Path) -> bool:
-    """Start the downloaded installer, or report that it would not start.
-
-    ``/SILENT`` shows Inno Setup's progress window but asks nothing, and
-    ``/NORESTART`` keeps a finished install from rebooting the machine.  The
-    caller closes ClipDock afterwards: Inno's ``CloseApplications`` handles a
-    process that is still winding down, but leaving on purpose is the politer
-    half of the handover.
-    """
+    """Start the downloaded installer, or report that it would not start."""
 
     try:
         if not path.is_file():

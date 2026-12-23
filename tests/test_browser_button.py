@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+from urllib.parse import quote
+
+from tests.gui_support import application, wait
+from youtube_downloader.core import browser_button
+from youtube_downloader.gui.app import OnlyOne
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class FakeRegistry:
+    """Enough of ``winreg`` to keep the real registry out of the tests."""
+
+    HKEY_CURRENT_USER, REG_SZ = "HKCU", 1
+
+    def __init__(self) -> None:
+        self.keys: dict[str, dict[str, str]] = {}
+
+    def CreateKey(self, _root: str, path: str) -> "FakeRegistry.Key":
+        return FakeRegistry.Key(self.keys.setdefault(path, {}))
+
+    def OpenKey(self, _root: str, path: str) -> "FakeRegistry.Key":
+        if path not in self.keys:
+            raise OSError
+        return FakeRegistry.Key(self.keys[path])
+
+    def SetValueEx(self, key: "FakeRegistry.Key", name: str, _zero: int, _kind: int, value: str) -> None:
+        key.values[name] = value
+
+    def QueryValueEx(self, key: "FakeRegistry.Key", name: str) -> tuple[str, int]:
+        return key.values[name], 1
+
+    def DeleteKey(self, _root: str, path: str) -> None:
+        if self.keys.pop(path, None) is None:
+            raise OSError
+
+    class Key:
+        def __init__(self, values: dict[str, str]) -> None:
+            self.values = values
+
+        def __enter__(self) -> "FakeRegistry.Key":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            pass
+
+
+class LinkTests(unittest.TestCase):
+    def test_the_page_address_arrives_unchanged(self) -> None:
+        for address in ("https://www.youtube.com/watch?v=abc&list=PL1&t=3", "https://example.com/a%20b?q=\u0641\u064a\u062f\u064a\u0648"):
+            self.assertEqual(browser_button.link_from(f"clipdock://add?url={quote(address, safe='')}"), address)
+
+    def test_anything_else_is_ignored(self) -> None:
+        for argument in ("", "--check", "https://example.com", "clipdock://add", "clipdock://add?url=", "clipdock://add?url=file:///C:/x", "clipdock://add?url=javascript:alert(1)",
+                         "clipdock://add?url=" + "a" * 9000):
+            self.assertEqual(browser_button.link_from(argument), "", argument[:40])
+
+
+class RegistrationTests(unittest.TestCase):
+    def test_it_can_be_added_and_removed_for_this_user_only(self) -> None:
+        registry = FakeRegistry()
+        with mock.patch.dict("sys.modules", winreg=registry):
+            self.assertFalse(browser_button.is_registered())
+            self.assertTrue(browser_button.register())
+            self.assertTrue(browser_button.is_registered())
+            command = registry.keys[r"Software\Classes\clipdock\shell\open\command"][""]
+            self.assertRegex(command, r'^".+" .*"%1"$')
+            browser_button.unregister()
+            self.assertEqual(registry.keys, {})
+
+
+class HandOverTests(unittest.TestCase):
+    def test_a_second_start_passes_its_link_to_the_first(self) -> None:
+        application()
+        first, received = OnlyOne("ClipDock-test"), []
+        self.assertFalse(first.hand_over(""), "nothing is running yet")
+        first.called.connect(received.append)
+        first.listen()
+
+        # A process of its own, because that is what a second start is.
+        code = "import sys; from PySide6.QtCore import QCoreApplication; app = QCoreApplication([]); from youtube_downloader.gui.app import OnlyOne; sys.exit(not OnlyOne('ClipDock-test').hand_over(sys.argv[1]))"
+        for text, expected in (("clipdock://add?url=https%3A%2F%2Fyoutu.be%2Fabc%3Ft%3D3", "https://youtu.be/abc?t=3"), ("run something", "")):
+            second = subprocess.Popen([sys.executable, "-c", code, text], cwd=ROOT)
+            self.assertTrue(wait(lambda: second.poll() is not None, 20))
+            self.assertEqual((second.returncode, received.pop()), (0, expected))
+
+
+class PageTests(unittest.TestCase):
+    def test_both_buttons_use_the_address_clipdock_listens_for(self) -> None:
+        for name in ("browser/index.html", "browser/extension/background.js"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            self.assertRegex(text, re.escape(f"{browser_button.SCHEME}://add?url="))
+
+    def test_the_extension_asks_for_no_access_to_pages(self) -> None:
+        manifest = json.loads((ROOT / "browser/extension/manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(manifest["permissions"]), {"activeTab", "contextMenus"})
+        self.assertNotIn("host_permissions", manifest)
+
+
+if __name__ == "__main__":
+    unittest.main()

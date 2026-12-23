@@ -16,20 +16,13 @@ from PySide6.QtGui import (
     QPixmap,
 )
 
-# One flat graphite, and white on it.  The icon before this was a
-# violet-to-indigo gradient, and a saturated gradient tile is the loudest
-# signal that an icon belongs to the downloader-crack genre - it read as a scam
-# before the shape was ever discussed.  Flat also means there is exactly one
-# background tone, so the test can compare every pixel against one colour.
+# One flat graphite, and white on it.
 TILE = "#14171c"
 INK = "#ffffff"
 
-# The sizes the .ico carries.  256 is a ceiling imposed by the format rather than
-# chosen here: an ICO directory entry stores width and height in a single byte
-# each, where 0 means 256, so the format cannot describe a 512-pixel entry at
-# all.  One .ico holding several sizes is not one image - Windows picks the
-# closest entry to whatever it is painting, which is how a single file serves a
-# 16-pixel taskbar and a 256-pixel Explorer tile.
+# The sizes the .ico carries.  256 is a ceiling imposed by the format rather than chosen
+# here: an ICO directory entry stores width and height in a single byte each, where 0
+# means 256, so the format cannot describe a 512-pixel entry at all.
 ICO_SIZES = (16, 32, 48, 64, 128, 256)
 
 # The standalone PNGs.  Anything the Windows shell draws is capped at 256 by the
@@ -39,12 +32,7 @@ PNG_SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256, 512, 1024)
 
 
 def _rounded_polygon(points, radius: float) -> QPainterPath:
-    """A polygon with every corner replaced by a curve tangent to both edges.
-
-    This is what keeps the arrowhead from being a spike.  The straight edges
-    stay straight; only the corners round off, and the radius is clamped per
-    corner so that neighbouring corners cannot eat each other on a small head.
-    """
+    """A polygon with every corner replaced by a curve tangent to both edges."""
 
     count = len(points)
     entries: list[tuple[float, float]] = []
@@ -76,11 +64,7 @@ def _arrow_head(
     width: float,
     roundness: float,
 ) -> QPainterPath:
-    """A download arrowhead whose axis follows ``direction``.
-
-    The two base corners are rounded as well as the point, which is what
-    separates this from the flat-sided triangle in a download badge.
-    """
+    """A download arrowhead whose axis follows ``direction``."""
 
     dx, dy = direction
     norm = math.hypot(dx, dy) or 1.0
@@ -98,14 +82,7 @@ def _arrow_head(
 
 
 def _stroke(painter: QPainter, path: QPainterPath, ink: QColor, width: float) -> None:
-    """Stroke a closed outline with round caps and round joins.
-
-    Round joins are the reason the outer head is stroked rather than filled: the
-    inside of a filled triangle's corner is a mitre, and a mitre is exactly the
-    sharp edge this icon must not have.  The save and restore matter, because
-    the function leaves the brush as NoBrush and the mark fills its inner head
-    immediately afterwards.
-    """
+    """Stroke a closed outline with round caps and round joins."""
 
     painter.save()
     pen = QPen(ink)
@@ -119,36 +96,7 @@ def _stroke(painter: QPainter, path: QPainterPath, ink: QColor, width: float) ->
 
 
 def render_icon(size: int) -> bytes:
-    """Render one square app icon and return its encoded PNG bytes.
-
-    The mark is a download arrowhead with a smaller arrowhead nested inside it:
-    the same glyph twice, at two scales, like a frame inside a frame.
-
-    The nesting is the point.  Every downloader on the machine already owns a
-    lone triangle pointing down, and a lone triangle is the single most
-    borrowed shape in the category - it is why the previous version of this icon
-    read as a scam badge.  Drawing the glyph at two scales is what makes it
-    ownable without becoming something so abstract it stops meaning *download*.
-
-    Only the outer head is stroked and only the inner one is filled, because two
-    filled heads nested inside each other are just the larger of the two: the
-    smaller one has to be the paper left between them, and only a stroke leaves
-    paper there.
-
-    Every corner in the mark is a curve - the arrowhead's three corners are
-    rounded by a quadratic tangent to both of its edges, and the outline's
-    joins are round - so the icon has no sharp corner anywhere.
-
-    The outline is 0.082 of the canvas.  That is the weight the mark was drawn
-    and approved at, and it is also what keeps the two heads clearly separate
-    from 24 pixels up.  Its cost is known and accepted rather than fixed: 0.082
-    is 1.2 pixels at 16, which is less than one pixel of solid white, so at taskbar
-    size the mark has no fully-covered core and breaks into a few sub-pixel
-    fragments.  It still reads there as a faint outlined arrowhead.  A bolder
-    outline at 16 pixels is one number away - raise it and narrow the inner head
-    to keep the same clearance - but that is a bolder mark than the one that was
-    chosen, so it is not substituted silently.
-    """
+    """Render one square app icon and return its encoded PNG bytes."""
 
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -178,10 +126,8 @@ def render_icon(size: int) -> bytes:
         painter.scale(1.08, 1.08)
         painter.translate(-0.5, -0.5)
 
-        # The outer head: the main component, and the one that has to hold the
-        # shape at 16 pixels.  The 0.082 outline is the weight the mark was
-        # approved at; it is also the heaviest outline that still leaves the
-        # inner head visibly separate rather than fused into a single arrow.
+        # The outer head: the main component, and the one that has to hold the shape at
+        # 16 pixels.
         _stroke(
             painter,
             _arrow_head((0.500, 0.805), (0.0, 1.0), 0.500, 0.585, 0.075),

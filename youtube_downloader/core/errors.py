@@ -1,109 +1,231 @@
+"""Turning failures into one sentence a person can act on.
+
+Every known cause is one row in ``CAUSES``.  The same row gives the log its
+token, the window its sentence, and the failed card its button, so the three
+cannot disagree.
+"""
+
 from __future__ import annotations
 
 import errno
 import re
+from dataclasses import dataclass
 from typing import Any
+
+# What the button on a failed download offers to do.
+ACTION_RETRY = "retry"
+ACTION_SIGN_IN = "sign_in"
+ACTION_UPDATE_ENGINE = "update_engine"
+ACTION_INSTALL_FFMPEG = "install_ffmpeg"
+ACTION_NONE = ""
 
 
 class AppError(Exception):
-    """An expected application error with a safe user-facing explanation."""
+    """A failure that already has a sentence for the user."""
 
-    def __init__(self, message: str, *, code: str = "application_error") -> None:
+    default_code = "application_error"
+    default_action = ACTION_RETRY
+
+    def __init__(self, message: str, *, code: str = "", action: str | None = None) -> None:
         super().__init__(message)
         self.message = message
-        self.code = code
+        self.code = code or self.default_code
+        self.action = self.default_action if action is None else action
 
 
 class CancelledError(AppError):
+    default_code = "cancelled"
+
     def __init__(self) -> None:
-        super().__init__("The operation was cancelled.", code="cancelled")
+        super().__init__("The operation was cancelled.")
 
 
 class DependencyError(AppError):
-    def __init__(self, message: str, *, code: str = "missing_dependency") -> None:
-        super().__init__(message, code=code)
+    default_code = "missing_dependency"
 
 
 class ExtractionError(AppError):
-    def __init__(self, message: str, *, code: str = "extraction_failed") -> None:
-        super().__init__(message, code=code)
+    default_code = "extraction_failed"
 
 
 class UnsupportedContentError(AppError):
-    def __init__(self, message: str) -> None:
-        super().__init__(message, code="unsupported_content")
+    default_code = "unsupported_content"
+    default_action = ACTION_NONE
 
 
 class DownloadFailure(AppError):
-    def __init__(self, message: str, *, code: str = "download_failed") -> None:
-        super().__init__(message, code=code)
+    default_code = "download_failed"
 
 
 class StorageError(AppError):
-    def __init__(self, message: str) -> None:
-        super().__init__(message, code="storage_error")
+    default_code = "storage_error"
 
 
-def _exception_text(error: BaseException) -> str:
-    return " ".join(str(error).lower().split())
+@dataclass(frozen=True)
+class Cause:
+    code: str
+    tokens: tuple[str, ...]
+    message: str
+    action: str = ACTION_NONE
+    error: type[AppError] = UnsupportedContentError
 
 
-# Ordered: the first vocabulary whose tokens appear in the text wins, so the
-# narrow ones come before the broad ones.  This is a *diagnosis*, not a
-# message parser -- the tokens are the phrases that identify a cause with no
-# ambiguity, because the cost of guessing wrong here is telling the user to
-# check their connection when the service is refusing them.
-_YTDLP_REASON_TOKENS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("rate_limited", ("too many requests", "http error 429", "429 client error", "http 429", "rate limit")),
-    ("private", ("private video", "this video is private", "sign in if you", "members-only")),
-    ("unavailable", ("video unavailable", "has been removed", "no longer available", "does not exist", "not available in your country")),
-    ("age_restricted", ("age-restricted", "age restricted", "confirm your age")),
-    ("live_event", ("live stream", "live event", "is a premiere", "premieres in")),
-    ("verification_required", ("sign in to confirm", "login required", "sign in required", "confirm you are not a bot", "confirm you're not a bot")),
-    ("cookies_required", ("use --cookies", "cookies from browser", "account cookies")),
-    ("format_unavailable", ("requested format is not available", "no video formats", "no formats found")),
-    # A network cause is checked before the generic wrapper yt-dlp puts around
-    # it: "Unable to download webpage: HTTP Error 503" is a 503, and recording
-    # it as an extractor problem would send the next reader looking at yt-dlp.
-    ("network_failure", ("timed out", "timeout", "connection reset", "connection refused", "temporary failure in name resolution", "network is unreachable", "getaddrinfo", "ssl", "remote end closed", "service unavailable", "http error 5", "http error 503")),
-    ("extractor_failure", ("unable to download webpage", "failed to parse", "unsupported url", "no suitable extractor")),
+# Order matters: the first row with a matching token wins, so specific causes
+# come before the general wrappers yt-dlp puts around them.
+CAUSES: tuple[Cause, ...] = (
+    Cause(
+        "rate_limited",
+        ("too many requests", "http error 429", "429 client error", "http 429", "rate limit", "rate-limit"),
+        "The site is limiting how fast it can be asked (HTTP 429). Your connection is fine. "
+        "Wait a few minutes and try again.",
+        ACTION_RETRY,
+        DownloadFailure,
+    ),
+    Cause("disk_full", ("no space left", "disk full", "not enough space"), "The drive is full. Free some space and try again.", ACTION_RETRY, StorageError),
+    Cause(
+        "missing_dependency",
+        ("ffmpeg not found", "ffmpeg is not installed", "ffmpeg could not be found", "ffprobe and ffmpeg not found", "unable to locate ffmpeg"),
+        "This download needs FFmpeg, which is not installed yet.",
+        ACTION_INSTALL_FFMPEG,
+        DependencyError,
+    ),
+    Cause("drm_protected", ("drm protect", "drm-protect", "use drm", "widevine", "fairplay"), "This is copy-protected (DRM), so it cannot be downloaded."),
+    Cause("private", ("private video", "video is private", "members-only", "members only", "join this channel"), "This is private or for members only."),
+    Cause(
+        "age_restricted",
+        ("age-restricted", "age restricted", "confirm your age", "inappropriate for some users"),
+        "This is age-restricted. The site only shows it to signed-in adults.",
+        ACTION_SIGN_IN,
+    ),
+    Cause(
+        "region_locked",
+        ("not available in your country", "not available from your location", "geo restricted", "geo-restricted", "georestricted", "geo restriction", "in your region", "not made this video available"),
+        "The site does not offer this in your country.",
+    ),
+    Cause(
+        "verification_required",
+        ("confirm you are not a bot", "confirm you're not a bot", "confirm you\u2019re not a bot", "anti-bot challenge", "attention required! | cloudflare", "captcha"),
+        "The site wants to check that you are not a bot. Signing in, or waiting a while, usually helps.",
+        ACTION_SIGN_IN,
+        DownloadFailure,
+    ),
+    Cause("premium", ("premium subscription", "premium members", "premium only", "subscribers only", "paid content", "requires a subscription", "requires payment"), "This is only for paying subscribers of the site."),
+    Cause(
+        "login_required",
+        (
+            "login required", "log in to", "sign in required", "sign in to", "only available for registered users", "requires authentication",
+            "authentication is required", "account cookies", "use --cookies", "cookies are needed", "cookies (not necessarily logged in)", "cookies from browser",
+            "registered users", "you need to log in", "empty media response",
+        ),
+        "The site only shows this to people who are signed in.",
+        ACTION_SIGN_IN,
+    ),
+    Cause(
+        "js_runtime",
+        ("js challenge", "javascript challenge", "challenge solver", "challengeprovider", "yt-dlp-ejs", "yt_dlp_ejs", "remote component", "no supported javascript runtime"),
+        "The site changed its video protection. Updating the download engine usually fixes this.",
+        ACTION_UPDATE_ENGINE,
+        DependencyError,
+    ),
+    Cause("live_event", ("live event will begin", "premieres in", "is a premiere", "live stream recording is not available", "live event has ended"), "This live stream has not started, or its recording is not available."),
+    Cause("copyright", ("copyright", "dmca"), "This was taken down after a copyright claim."),
+    Cause("format_unavailable", ("requested format is not available", "no formats found"), "The chosen quality is no longer offered. Paste the link again and pick another.", ACTION_RETRY, DownloadFailure),
+    Cause(
+        "unavailable",
+        (
+            "video unavailable", "video is unavailable", "has been removed", "has been deleted", "been terminated", "no longer available", "does not exist", "isn't available", "is not available",
+            "http error 404", "http error 410", "page not found", "video not found", "account has been suspended", "community guidelines",
+        ),
+        "This was removed, or the link is wrong.",
+    ),
+    Cause("no_media", ("no video could be found", "there is no video", "no media found", "no video formats found", "does not have a video", "no downloadable"), "There is no video or audio in this post."),
+    Cause(
+        "unsupported_url",
+        ("unsupported url", "no suitable extractor", "is not a valid url"),
+        "ClipDock could not find a video on this page.",
+        ACTION_UPDATE_ENGINE,
+        ExtractionError,
+    ),
+    Cause(
+        "site_down",
+        ("service unavailable", "bad gateway", "gateway timeout", "http error 5"),
+        "The site is having problems right now. Try again in a few minutes.",
+        ACTION_RETRY,
+        DownloadFailure,
+    ),
+    Cause(
+        "network_failure",
+        (
+            "timed out", "timeout", "connection reset", "connection was reset", "connection refused", "connection aborted", "forcibly closed", "remote end closed", "recv failure", "send failure", "empty reply",
+            "failed to connect", "temporary failure in name resolution", "getaddrinfo", "failed to resolve", "could not resolve", "network is unreachable", "unreachable network", "ssl:", "ssl connect error",
+            "certificate verify failed",
+        ),
+        "The connection to the site was interrupted. Check your internet connection and try again.",
+        ACTION_RETRY,
+        DownloadFailure,
+    ),
+    Cause(
+        "refused",
+        ("http error 403", "403: forbidden", "http error 401", "http error 406", "unable to download video data"),
+        "The site refused the request. Try again, or update the download engine if it keeps happening.",
+        ACTION_UPDATE_ENGINE,
+        DownloadFailure,
+    ),
+    Cause(
+        "extractor_changed",
+        ("unable to extract", "unable to download webpage", "unable to download json", "failed to parse", "please report this issue on", "opening play-av tag not found", "json object must be str", "nonetype"),
+        "The site changed and the download engine no longer understands it. Updating the engine usually fixes this.",
+        ACTION_UPDATE_ENGINE,
+        ExtractionError,
+    ),
+    Cause("ffmpeg_failed", ("postprocessing:", "conversion failed", "ffmpeg exited", "error opening output"), "The file was downloaded but could not be converted.", ACTION_RETRY, DownloadFailure),
 )
+
+_NETWORK_ERRNOS = {
+    errno.ECONNRESET, errno.ECONNREFUSED, errno.ECONNABORTED, errno.ETIMEDOUT, errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EPIPE,
+}
+_BY_CODE = {cause.code: cause for cause in CAUSES}
+
+
+def _find_cause(text: str) -> Cause | None:
+    lowered = " ".join(text.lower().split())
+    # yt-dlp appends bug-report advice to unexpected errors.  It names cookies,
+    # updates and issues, which would otherwise match the wrong row.
+    head = lowered.split("; please report this issue on", 1)[0]
+    for candidate in (head, lowered):
+        for cause in CAUSES:
+            if any(token in candidate for token in cause.tokens):
+                return cause
+    return None
 
 
 def classify_yt_dlp_message(message: str) -> str:
-    """Reduce a yt-dlp message to one fixed token, or ``"unrecognised"``.
+    """One token from a closed set, safe to log.
 
-    yt-dlp's own messages carry video URLs, titles and paths, which is why
-    :class:`~.logging_setup.SafeYtDlpLogger` never writes them out.  Discarding
-    the text alone leaves a log where a rate limit, a dropped connection and a
-    removed video all read ``yt_dlp_error``, which is the one diagnostic a
-    throttle needs.  Reducing to a token keeps the *kind* of failure while
-    dropping everything identifiable, so the vocabulary has to be a closed set
-    and every token has to be a phrase that identifies the cause on its own.
-    """
-    text = " ".join(message.lower().split())
-    for reason, tokens in _YTDLP_REASON_TOKENS:
-        if any(token in text for token in tokens):
-            return reason
-    return "unrecognised"
-
-
-def rate_limited_failure() -> DownloadFailure:
-    """The one rate-limit explanation, built once so it cannot drift apart.
-
-    A caller that catches an HTTP error itself -- the thumbnail fetch does, and
-    has to, because it must not let an ``OSError`` subclass fall through to the
-    "the file could not be written" branch -- would otherwise have to restate this
-    to avoid reporting a 429 as a broken connection.  Two copies of this string
-    would be the same defect as the one it fixes.
+    yt-dlp's text contains links, titles and paths, so it is never logged.
     """
 
-    return DownloadFailure(
-        "The site refused the request because too many were sent too quickly (HTTP 429). "
-        "That is a limit on the service rather than a problem with your connection; "
-        "wait a few minutes and try again. A long caption batch can be a cause.",
-        code="rate_limited",
-    )
+    cause = _find_cause(message)
+    return cause.code if cause else "unrecognised"
+
+
+def failure(code: str) -> AppError:
+    """The error for a known cause, by its code."""
+
+    cause = _BY_CODE[code]
+    return cause.error(cause.message, code=cause.code, action=cause.action)
+
+
+def _from_site_code(error: BaseException) -> bool:
+    """Whether yt-dlp's code for a site crashed, instead of saying what is wrong.
+
+    That happens when a site answers with something nobody expected.
+    """
+
+    frame = error.__traceback__
+    while frame is not None and frame.tb_next is not None:
+        frame = frame.tb_next
+    return frame is not None and str(frame.tb_frame.f_globals.get("__name__") or "").startswith("yt_dlp.extractor")
 
 
 def friendly_error(error: BaseException) -> AppError:
@@ -111,146 +233,29 @@ def friendly_error(error: BaseException) -> AppError:
         return error
     if isinstance(error, (KeyboardInterrupt, SystemExit)):
         return CancelledError()
-
-    text = f"{_exception_text(error)} {error.__class__.__name__.lower()}"
-    if re.search(r"\b(?:cancelled|canceled)\b", text):
+    text = f"{error} {type(error).__name__}"
+    if re.search(r"\bcancell?ed\b", text.lower()):
         return CancelledError()
-    # A 429 is a decision the service made about how fast it is being asked,
-    # not a fault in the person's connection, so it is named before the network
-    # branch below rather than being counted with it.
-    if classify_yt_dlp_message(text) == "rate_limited":
-        return rate_limited_failure()
-    if "no space left" in text or "disk full" in text or "not enough space" in text:
-        return StorageError("The drive is full. Free some space and try again.")
-    if isinstance(error, OSError) and error.errno == errno.ENOSPC:
-        return StorageError("The drive is full. Free some space and try again.")
-    if "ffmpeg" in text and ("not found" in text or "not installed" in text or "unable to locate" in text):
-        return DependencyError("FFmpeg is required for this operation but could not be found. Run the dependency setup and try again.")
-    if "ffmpeg" in text and ("postprocessing" in text or "convert" in text or "merge" in text):
-        return DownloadFailure("FFmpeg could not convert or merge the media into the requested format.", code="ffmpeg_failed")
-    if "private video" in text or "this video is private" in text:
-        return UnsupportedContentError("This video is private, so it cannot be downloaded without access.")
-    if "this video has been deleted" in text or "video deleted" in text:
-        return UnsupportedContentError("This video has been deleted by the uploader.")
-    if "age-restricted" in text or "age restricted" in text or "confirm your age" in text:
-        return UnsupportedContentError("This video is age-restricted. This version does not sign in or bypass age verification.")
-    if "this video requires a premium subscription" in text or "members only" in text or "premium" in text:
-        return UnsupportedContentError("This video is for premium subscribers only and cannot be downloaded without a subscription.")
-    if ("not available in your country" in text or "geo restricted" in text or "geo-restricted" in text or ("region" in text and "available" in text)):
-        return UnsupportedContentError("This video is not available from the current region.")
-    if "video unavailable" in text or "has been removed" in text or "no longer available" in text or "does not exist" in text:
-        return UnsupportedContentError("This media is unavailable, removed, or restricted by the site.")
-    if "live stream" in text or "live event" in text or "premiere" in text:
-        return UnsupportedContentError("Live streams and premieres are not supported for this download.")
-    if "copyright" in text or "dmca" in text or "copyrighted" in text:
-        return UnsupportedContentError("This media is blocked due to a copyright claim.")
-    if "inappropriate" in text or "community guidelines" in text:
-        return UnsupportedContentError("This media was removed for violating the site's guidelines.")
-    if "drm" in text or ("protected" in text and "content" in text):
-        return UnsupportedContentError("This media is protected and cannot be downloaded by this application.")
-    if any(token in text for token in ("js challenge", "javascript challenge", "challenge solver", "challengeprovider", "jscallengeproviderrejectedrequest", "yt-dlp-ejs", "yt_dlp_ejs", "remote component")):
-        return DependencyError(
-            "This site needs a JavaScript runtime to verify the request. ClipDock does not bundle one, "
-            "but it uses Node.js, Deno, Bun or QuickJS when one is already installed - install Node.js "
-            "(the usual choice) and try again."
-        )
-    if "sign in to confirm" in text or ("bot" in text and "confirm" in text) or "login required" in text or "sign in required" in text:
-        return DownloadFailure("The site asked for additional verification. This version does not use accounts or bypass that check.", code="verification_required")
-    if "cookie" in text or "cookies" in text:
-        return DependencyError(
-            "This site requires cookies or sign-in for this media. ClipDock cannot use browser login/cookies in this version.",
-            code="cookies_required",
-        )
-    if "requested format is not available" in text or "no video formats" in text or "no formats" in text:
-        return DownloadFailure("The selected quality is no longer available. Fetch the video details again and choose another option.", code="format_changed")
-    if "http error 403" in text or "403: forbidden" in text:
-        # A media URL may carry a signature and an expiry; by the time a long
-        # download reaches for a later fragment the signature can be stale.
-        # Fetching the details again issues a fresh one.
-        return DownloadFailure(
-            "The site refused the media request (HTTP 403). Fetch details again and retry; "
-            "a partial download may continue from where it stopped.",
-            code="download_failed",
-        )
-    if "unable to download video data" in text or "unable to download audio" in text:
-        return DownloadFailure(
-            "The site stopped sending the media before the file was complete. "
-            "Fetch details again and retry; a partial download may continue.",
-            code="download_failed",
-        )
-    if "unsupported url" in text or "no suitable extractor" in text:
-        return ExtractionError(
-            "This link is not supported by the current extractor. Check the URL or try a different link.",
-            code="unsupported_url",
-        )
-    if "json object must be str, bytes or bytearray" in text or "the json object must be str" in text:
-        return ExtractionError(
-            "The site returned data in an unexpected format. The site or extractor may have changed; try again or update yt-dlp.",
-            code="extractor_changed",
-        )
-    if "compat_htmlparseerror" in error.__class__.__name__.lower() or "opening play-av tag not found" in text:
-        return ExtractionError(
-            "The site page could not be parsed. The site or extractor may have changed; try again or update yt-dlp.",
-            code="extractor_changed",
-        )
-    if isinstance(error, (TypeError, AttributeError, KeyError, IndexError)) and any(
-        token in text
-        for token in (
-            "'nonetype' object is not subscriptable",
-            "'nonetype' object has no attribute",
-            "'nonetype' object is not iterable",
-            "'nonetype' object is not callable",
-            "argument of type 'nonetype'",
-            "object of type 'nonetype' has no len()",
-        )
-    ):
-        return ExtractionError(
-            "The site returned data in an unexpected format. The site or extractor may have changed; try again or update yt-dlp.",
-            code="extractor_changed",
-        )
-    # The rate limit is deliberately absent here: it is classified above, so a
-    # 429 can no longer be reported as a broken connection.
-    if any(token in text for token in ("timed out", "timeout", "connection reset", "connection refused", "temporary failure", "network is unreachable", "getaddrinfo", "ssl", "remote end closed", "service unavailable", "http error 5", "http error 503")):
-        return DownloadFailure("The network connection was interrupted or unavailable. Check the connection and try again; partial downloads may resume.", code="network_failure")
-    if "unable to download webpage" in text or "failed to parse" in text or ("extract" in text and "failed" in text):
-        return ExtractionError(
-            "The site could not be queried. The page, extractor, or site may have changed; try again or update yt-dlp.",
-            code="extractor_changed",
-        )
-
-    if isinstance(error, TimeoutError):
-        return DownloadFailure("The operation timed out. Check the network connection and try again.", code="network_failure")
-    if isinstance(error, OSError) and error.errno in {
-        errno.ECONNRESET,
-        errno.ECONNREFUSED,
-        errno.ECONNABORTED,
-        errno.ETIMEDOUT,
-        errno.EHOSTUNREACH,
-        errno.ENETUNREACH,
-        errno.EPIPE,
-    }:
-        # A socket error is a dropped connection, not a folder that cannot be
-        # written.  `ConnectionResetError` has no space in its class name, so the
-        # text vocabulary above does not catch it; without this it was reported
-        # as a storage problem.
-        return DownloadFailure("The network connection was interrupted. Check the connection and try again; partial downloads may resume.", code="network_failure")
     if isinstance(error, OSError):
-        return StorageError("The file could not be written. Check the destination folder and available disk space.")
-    if error.__class__.__name__ in {"DownloadError", "ExtractorError", "YoutubeDLError"}:
-        return DownloadFailure("The download could not be completed because the site or extractor returned an error. Fetch details again or try a different option.", code="download_failed")
-    return DownloadFailure("An unexpected error stopped the operation. Try again; if it persists, check the application log.", code="unexpected")
+        if error.errno == errno.ENOSPC:
+            return failure("disk_full")
+        if error.errno in _NETWORK_ERRNOS or isinstance(error, TimeoutError):
+            return failure("network_failure")
+    cause = _find_cause(text)
+    if cause is not None:
+        return failure(cause.code)
+    if isinstance(error, OSError):
+        return StorageError("The file could not be written. Check the folder and its free space.")
+    if _from_site_code(error):
+        return failure("extractor_changed")
+    if type(error).__name__ in {"DownloadError", "ExtractorError", "YoutubeDLError"}:
+        return DownloadFailure("The site returned an error. Try again in a moment.")
+    return DownloadFailure("Something unexpected went wrong. Try again; the log has the details.", code="unexpected")
 
 
 def safe_log_error(logger: Any, error: BaseException, *, operation: str) -> None:
     mapped = friendly_error(error)
-    # `reason` is the closed-set token from `classify_yt_dlp_message`, never the
-    # message itself.  Without it a log line said only "download_failed", which
-    # is the category that means "we could not tell"; the token is what makes
-    # the next report actionable without recording a title, URL or path.
     logger.error(
         "operation_failed operation=%s category=%s reason=%s exception=%s",
-        operation,
-        mapped.code,
-        classify_yt_dlp_message(str(error)),
-        error.__class__.__name__,
+        operation, mapped.code, classify_yt_dlp_message(str(error)), type(error).__name__,
     )

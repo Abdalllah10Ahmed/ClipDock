@@ -1,0 +1,396 @@
+from __future__ import annotations
+
+import unittest
+from unittest import mock
+
+from PySide6.QtCore import QMimeData, QUrl
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QAbstractButton, QComboBox, QLineEdit
+
+from tests.gui_support import WindowTestCase, wait
+from tests.support import SiteIE, streams
+from youtube_downloader.core import settings, ytdlp
+from youtube_downloader.core.errors import DownloadFailure
+from youtube_downloader.core.history import History
+from youtube_downloader.core.models import DownloadMode, SubtitleFormat, SubtitleSource, Trim
+from youtube_downloader.core.updates import DownloadedUpdate, UpdateCheck
+from youtube_downloader.gui import main_window, themes, upkeep
+
+
+def link(name: str) -> str:
+    return f"https://site.test/{name}"
+
+
+class PastingTests(WindowTestCase):
+    def test_all_six_modes_are_there(self) -> None:
+        self.assertEqual([button.text().strip() for button in self.composer.modes.values()], ["Video", "Audio", "Thumbnail", "Subtitles", "Playlist", "Batch"])
+
+    def test_a_pasted_link_is_read_without_pressing_anything(self) -> None:
+        QGuiApplication.clipboard().setText(link("one"))
+        self.composer.paste.click()
+        self.assertTrue(wait(lambda: self.composer.info is not None))
+        self.assertEqual(self.composer.title.text(), "Clip one")
+        self.assertTrue(self.composer.download.isEnabled())
+        self.assertEqual(self.downloads.jobs, {})
+
+    def test_the_mode_follows_what_the_link_contains(self) -> None:
+        for name, mode in (("one", DownloadMode.VIDEO), ("song", DownloadMode.AUDIO), ("list", DownloadMode.PLAYLIST)):
+            with self.subTest(name):
+                self.paste(link(name))
+                self.assertTrue(self.composer.modes[mode].isChecked())
+
+    def test_several_links_become_a_batch(self) -> None:
+        self.paste(f"{link('one')} and {link('two')}")
+        self.assertTrue(self.composer.modes[DownloadMode.QUEUE].isChecked())
+        self.assertEqual(self.composer.download.text().strip(), "Download 2 links")
+
+    def test_a_mode_picked_by_hand_stays_for_the_next_link(self) -> None:
+        self.composer.modes[DownloadMode.AUDIO].click()
+        self.paste(link("one"))
+        self.assertIs(self.composer.requests()[0].mode, DownloadMode.AUDIO)
+
+    def test_modes_a_link_cannot_do_are_off_and_say_why(self) -> None:
+        self.paste(link("song"))
+        button = self.composer.modes[DownloadMode.VIDEO]
+        self.assertFalse(button.isEnabled())
+        self.assertIn("no video", button.toolTip())
+
+    def test_a_newer_link_replaces_one_that_is_still_being_read(self) -> None:
+        self.composer.take(link("one"))
+        self.paste(link("two"))
+        wait(lambda: False, 0.3)
+        self.assertEqual(self.composer.title.text(), "Clip two")
+
+    def test_a_link_that_fails_says_why_and_offers_the_fix(self) -> None:
+        self.paste(link("broken"))
+        self.assertIn("changed", self.composer.message.text())
+        self.assertEqual(self.composer.repair.text(), "Update and try again")
+        self.composer.take("https://www.netflix.com/watch/1")
+        wait(lambda: self.composer._state == "error")
+        self.assertIn("Netflix", self.composer.title.text())
+        self.assertFalse(self.composer.repair.isVisible())
+
+    def test_nothing_shows_progress_before_a_download_starts(self) -> None:
+        self.paste(link("one"))
+        self.assertFalse(self.composer.reading.isVisible())
+        self.assertEqual(self.window.list.cards, {})
+
+    def test_dropping_a_link_reads_it_and_dropping_a_file_does_nothing(self) -> None:
+        for address, expected in ((link("one"), True), ("file:///C:/holiday.mp4", False)):
+            data = QMimeData()
+            data.setUrls([QUrl(address)])
+            event = mock.Mock(mimeData=lambda data=data: data)
+            self.window.dragEnterEvent(event)
+            self.assertEqual(event.acceptProposedAction.called, expected)
+
+    def test_a_link_from_the_browser_is_only_read(self) -> None:
+        self.window.receive(link("one"))
+        self.assertTrue(wait(lambda: self.composer.info is not None))
+        self.assertEqual(self.downloads.jobs, {})
+
+
+class ChoosingTests(WindowTestCase):
+    def test_a_clip_is_part_of_the_request(self) -> None:
+        self.paste(link("one"))
+        self.composer.clip_start.setText("0:01")
+        self.composer.clip_end.setText("0:03")
+        self.assertEqual(self.composer.requests()[0].trim, Trim(1, 3))
+        for start, end in (("0:04", "0:02"), ("nonsense", ""), ("9:00", "")):
+            self.composer.clip_start.setText(start)
+            self.composer.clip_end.setText(end)
+            self.assertFalse(self.composer.download.isEnabled(), (start, end))
+
+    def test_a_clip_does_not_carry_over_to_the_next_link(self) -> None:
+        self.paste(link("one"))
+        self.composer.clip_start.setText("0:01")
+        self.paste(link("two"))
+        self.assertIsNone(self.composer.requests()[0].trim)
+
+    def test_playlist_videos_can_be_ticked(self) -> None:
+        self.paste(link("list"))
+        self.composer.every.click()
+        self.assertFalse(self.composer.download.isEnabled())
+        self.composer.videos.topLevelItem(0).setCheckState(0, self.composer.videos.topLevelItem(0).checkState(0).Checked)
+        self.assertEqual(self.composer.requests()[0].selected_video_ids, ("one",))
+        self.assertEqual(self.composer.download.text().strip(), "Download 1 video")
+
+    def test_a_closed_video_is_listed_with_its_reason(self) -> None:
+        self.paste(link("list"))
+        row = self.composer.videos.topLevelItem(3)
+        self.assertEqual(row.text(1), "Private video")
+
+    def test_subtitles_offer_each_language_and_the_automatic_ones(self) -> None:
+        self.paste(link("one"))
+        self.composer.modes[DownloadMode.SUBTITLES].click()
+        self.assertEqual([self.composer.quality.itemText(index) for index in range(self.composer.quality.count())], ["All 3 languages", "de", "en", "fr", "en, automatic"])
+        self.composer.quality.setCurrentIndex(4)
+        request = self.composer.requests()[0]
+        self.assertEqual((request.subtitle_source, request.subtitle_language, request.subtitle_format), (SubtitleSource.AUTO, "en", SubtitleFormat.SRT))
+
+    def test_the_last_quality_is_remembered(self) -> None:
+        self.paste(link("list"))
+        self.composer.quality.setCurrentIndex(4)
+        self.assertEqual(self.window.preferences.number(settings.LAST_QUALITY, 0, 0, 9999), 720)
+        self.open()
+        self.paste(link("list"))
+        self.assertEqual(self.composer.requests()[0].quality.height, 720)
+
+    def test_the_folder_is_remembered(self) -> None:
+        self.open()
+        self.assertEqual(self.composer.folder, self.folder)
+
+
+class DownloadingTests(WindowTestCase):
+    def test_downloads_run_side_by_side_up_to_the_limit(self) -> None:
+        self.site.delay = 0.4
+        self.downloads.set_at_once(2)
+        self.save("one", "two", "ready")
+        self.assertEqual(len(self.downloads.running), 2)
+        self.assertEqual(len(self.downloads.in_state("queued")), 1)
+        self.finish()
+        self.assertEqual(self.files(), ["Clip one.mp4", "Clip ready.mp4", "Clip two.mp4"])
+
+    def test_one_can_be_paused_while_the_other_goes_on(self) -> None:
+        self.site.delay = 0.4
+        first, second = self.save("one", "two")
+        self.window.list.cards[first.record.id].pause.click()
+        self.assertTrue(wait(lambda: first.state == "paused"))
+        self.finish()
+        self.assertEqual((first.state, second.state), ("paused", "complete"))
+        self.assertEqual(self.files(), ["Clip two.mp4"])
+        self.window.list.cards[first.record.id].resume.click()
+        self.finish()
+        self.assertEqual(self.files(), ["Clip one.mp4", "Clip two.mp4"])
+
+    def test_cancelling_deletes_only_its_own_pieces(self) -> None:
+        self.site.delay = 0.5
+        first, second = self.save("one", "two")
+        wait(lambda: first.record.pieces and second.record.pieces)
+        self.downloads.pause(second.record.id)
+        wait(lambda: second.state == "paused")
+        kept = list(second.record.pieces)
+        self.downloads.cancel(first.record.id)
+        self.finish()
+        self.assertEqual((first.state, first.record.pieces), ("cancelled", []))
+        self.assertEqual(second.record.pieces, kept)
+
+    def test_a_failed_download_can_be_tried_again(self) -> None:
+        self.paste(link("one"))
+        self.site.refusals = {"/silent.mp4": [404, 99]}
+        self.composer.download.click()
+        self.finish()
+        job = next(iter(self.downloads.jobs.values()))
+        self.assertEqual(job.state, "failed")
+        self.assertIn("removed", self.window.list.cards[job.record.id].status.text())
+        self.site.refusals = {}
+        self.downloads.resume(job.record.id)
+        self.finish()
+        self.assertEqual((job.state, job.record.reason), ("complete", ""))
+
+    def test_a_batch_gives_every_link_its_own_card_and_name(self) -> None:
+        self.paste(f"{link('one')}\n{link('private')}\n{link('two')}")
+        self.composer.download.click()
+        self.assertEqual(len(self.window.list.cards), 3)
+        self.finish()
+        self.assertEqual({job.record.title: job.state for job in self.downloads.jobs.values()}, {"Clip one": "complete", link("private"): "failed", "Clip two": "complete"})
+
+    def test_the_same_link_is_not_downloaded_twice_at_once(self) -> None:
+        self.site.delay = 0.4
+        self.save("one", "one")
+        self.assertEqual(len(self.downloads.jobs), 1)
+
+    def test_a_playlist_card_counts_and_explains(self) -> None:
+        self.save("list")
+        self.finish()
+        job = next(iter(self.downloads.jobs.values()))
+        card = self.window.list.cards[job.record.id]
+        self.assertIn("3 of 4 saved", card.status.text())
+        card.details.click()
+        outcomes = [card.items.topLevelItem(index).text(1) for index in range(card.items.topLevelItemCount())]
+        self.assertEqual(outcomes, ["Saved", "This is private or for members only.", "Saved", "Saved"])
+
+    def test_retrying_a_playlist_only_asks_for_what_is_missing(self) -> None:
+        self.save("list")
+        self.finish()
+        SiteIE.reads = []
+        job = next(iter(self.downloads.jobs.values()))
+        self.downloads.resume(job.record.id)
+        self.finish()
+        self.assertEqual(set(SiteIE.reads), {"private"})
+        self.assertEqual(len(self.files()), 3)
+
+    def test_the_sidebar_filters_and_counts(self) -> None:
+        self.save("one")
+        self.finish()
+        self.paste(link("two"))
+        self.site.refusals = {"/silent.mp4": [404, 99]}
+        self.composer.download.click()
+        self.finish()
+        self.assertIn("1", self.window.nav["failed"].text())
+        self.window.go("failed")
+        self.assertEqual([card.title.text() for card in self.window.list.cards.values()], ["Clip two"])
+        self.window.go("done")
+        self.assertEqual([card.title.text() for card in self.window.list.cards.values()], ["Clip one"])
+
+    def test_removing_a_card_keeps_the_file(self) -> None:
+        job, = self.save("one")
+        self.finish()
+        self.downloads.remove(job.record.id)
+        self.assertEqual((self.window.list.cards, self.files()), ({}, ["Clip one.mp4"]))
+
+
+class RestartTests(WindowTestCase):
+    def test_what_was_running_can_be_continued_after_a_restart(self) -> None:
+        self.site.delay = 0.6
+        self.save("one")
+        wait(lambda: self.downloads.running and next(iter(self.downloads.jobs.values())).record.pieces)
+        self.close()
+        self.site.delay = 0.0
+        self.open()
+        job = next(iter(self.downloads.jobs.values()))
+        self.assertEqual(job.state, "interrupted")
+        self.assertIn("not finished", self.window.notice.text.text())
+        self.window.notice.action.click()
+        self.finish()
+        self.assertEqual((job.state, self.files()), ("complete", ["Clip one.mp4"]))
+
+    def test_finished_downloads_are_still_listed(self) -> None:
+        self.save("one")
+        self.finish()
+        self.close()
+        self.open()
+        card = next(iter(self.window.list.cards.values()))
+        self.assertIn("180p", card.status.text())
+        self.assertTrue(card.play.isVisible())
+
+    def test_closing_asks_only_while_something_is_unfinished(self) -> None:
+        self.site.delay = 0.6
+        self.save("one")
+        keep = self.answer("Keep downloading")
+        with keep:
+            self.assertFalse(self.window.close())
+        self.assertEqual(len(keep.asked), 1)
+        self.assertTrue(self.window.isVisible())
+        self.finish()
+        nothing = self.answer("Close ClipDock")
+        with nothing:
+            self.assertTrue(self.window.close())
+        self.assertEqual(nothing.asked, [])
+
+    def test_a_power_cut_leaves_a_record_behind(self) -> None:
+        self.site.delay = 0.6
+        self.save("one")
+        self.assertTrue(wait(lambda: [record.state for record in History().records] == ["interrupted"], 5))
+
+
+class UpkeepTests(WindowTestCase):
+    def test_an_update_closes_the_app_without_asking_about_itself(self) -> None:
+        check = UpdateCheck("newer", "1", "2", installer_url="https://github.com/x")
+        box = self.answer("Keep downloading")
+        with mock.patch.object(upkeep, "download_update", return_value=DownloadedUpdate(self.folder / "x.exe")), mock.patch.object(upkeep, "launch_installer", return_value=True), box:
+            self.window.upkeep.install_app(check)
+            self.assertTrue(wait(lambda: not self.window.isVisible(), 5))
+        self.assertEqual(box.asked, [])
+
+    def test_a_skipped_version_stays_quiet_until_a_newer_one(self) -> None:
+        for version, shown in (("9.0.0", True), ("9.0.0", False), ("9.1.0", True)):
+            self.window.notice.hide()
+            self.window.upkeep._on_app_check(UpdateCheck("newer", "1", version, installer_url="x"), asked=False)
+            self.assertEqual(self.window.notice.isVisible(), shown, version)
+            if shown and version == "9.0.0":
+                self.window.notice.close_button.click()
+
+    def test_removing_ffmpeg_works(self) -> None:
+        copy = self.folder.parent / "ffmpeg.exe"
+        copy.write_bytes(b"x")
+        with mock.patch("youtube_downloader.core.dependencies.installed_ffmpeg", lambda: copy if copy.exists() else None), mock.patch.object(upkeep, "installed_ffmpeg", lambda: copy if copy.exists() else None):
+            self.assertTrue(self.window.upkeep.remove_ffmpeg())
+        self.assertFalse(copy.exists())
+
+    def test_closing_during_an_ffmpeg_install_is_safe(self) -> None:
+        stopped = []
+
+        def install(progress, is_cancelled):
+            while not is_cancelled():
+                pass
+            stopped.append(True)
+            raise DownloadFailure("stopped")
+
+        with mock.patch.object(upkeep, "install_ffmpeg", install):
+            self.window.upkeep.install_ffmpeg()
+            self.close()
+            self.assertTrue(wait(lambda: stopped, 5))
+
+    def test_a_failed_site_can_update_the_engine_and_try_again(self) -> None:
+        self.paste(link("broken"))
+        SiteIE.reads = []
+        update = ytdlp.EngineUpdate("2020.1.1", "2099.1.1")
+        with mock.patch.object(ytdlp, "check_for_update", return_value=update), mock.patch.object(ytdlp, "install", return_value="2099.1.1") as install, mock.patch.object(ytdlp, "reload"):
+            self.composer.repair.click()
+            self.assertTrue(wait(lambda: SiteIE.reads, 5))
+        install.assert_called_once()
+
+    def test_an_engine_that_is_already_new_says_so(self) -> None:
+        self.paste(link("broken"))
+        with mock.patch.object(ytdlp, "check_for_update", return_value=ytdlp.EngineUpdate("2099.1.1", "2099.1.1")):
+            self.composer.repair.click()
+            self.assertTrue(wait(lambda: "already" in self.window.notice.text.text(), 5))
+
+    def test_the_engine_is_never_switched_under_a_running_download(self) -> None:
+        self.site.delay = 0.5
+        self.save("one")
+        with mock.patch.object(ytdlp, "reload") as reload:
+            self.window.upkeep._switch_engine()
+            self.assertFalse(reload.called)
+            self.finish()
+            self.assertTrue(wait(lambda: reload.called, 5))
+
+    def test_a_site_that_needs_an_account_leads_to_the_setting(self) -> None:
+        self.window._repair("sign_in", lambda: self.fail("nothing is set up yet"))
+        self.assertEqual(self.window.pages.currentIndex(), 1)
+        self.assertIn("signed in", self.window.notice.text.text())
+
+
+class LookTests(WindowTestCase):
+    def test_every_theme_can_be_chosen_and_is_remembered(self) -> None:
+        for choice, _ in themes.CHOICES:
+            with self.subTest(choice):
+                self.window._on_theme(choice)
+                self.assertFalse(self.window.grab().isNull())
+        self.open()
+        self.assertEqual(self.window.theme.id, "dusk")
+
+    def test_themes_from_older_versions_still_open(self) -> None:
+        for old, new in (("dracula", "dark"), ("solarized_light", "light"), ("", "system"), ("glass", "glass")):
+            self.assertEqual(themes.stored_choice(old), new)
+
+    def test_everything_that_can_be_pressed_has_a_name(self) -> None:
+        self.save("one")
+        self.finish()
+        for kind in (QAbstractButton, QComboBox, QLineEdit):
+            for control in self.window.findChildren(kind):
+                if control.isVisibleTo(self.window) and control.isEnabled() and not control.testAttribute(main_window.Qt.WidgetAttribute.WA_TransparentForMouseEvents):
+                    self.assertTrue(control.accessibleName() or getattr(control, "text", str)(), control)
+
+    def test_the_mouse_wheel_never_changes_a_choice(self) -> None:
+        event = mock.Mock()
+        self.composer.quality.wheelEvent(event)
+        event.ignore.assert_called_once()
+
+    def test_a_window_saved_on_a_missing_screen_opens_in_view(self) -> None:
+        self.window.preferences.put(settings.WINDOW, "90000,90000,900,700,0")
+        self.open()
+        self.assertTrue(self.window.screen().availableGeometry().intersects(self.window.geometry()))
+
+
+class EndToEndTests(WindowTestCase):
+    def test_from_paste_to_a_file_that_plays(self) -> None:
+        self.save("one")
+        self.finish()
+        details = streams(self.folder / "Clip one.mp4")
+        self.assertIn("Video: h264", details)
+        self.assertIn("Audio: aac", details)
+
+
+if __name__ == "__main__":
+    unittest.main()

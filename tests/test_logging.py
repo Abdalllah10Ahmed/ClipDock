@@ -26,7 +26,7 @@ class ClassifiedReasonTests(unittest.TestCase):
             classify_yt_dlp_message(
                 "Unable to download video page: HTTP Error 503: Service Unavailable"
             ),
-            "network_failure",
+            "site_down",
         )
 
     def test_a_removed_video_is_not_mistaken_for_a_network_fault(self) -> None:
@@ -58,14 +58,6 @@ class ClassifiedReasonTests(unittest.TestCase):
         for fragment in ("youtube.com", "dQw4w9WgXcQ", "429:"):
             self.assertNotIn(fragment, reason)
 
-    def test_a_refused_media_request_is_explained_as_a_stale_link(self) -> None:
-        mapped = friendly_error(
-            RuntimeError("unable to download video data: HTTP Error 403: Forbidden")
-        )
-        self.assertEqual(mapped.code, "download_failed")
-        self.assertIn("403", mapped.message)
-        self.assertIn("Fetch details again", mapped.message)
-
     def test_a_reset_socket_is_a_network_fault_not_a_disk_problem(self) -> None:
         # `ConnectionResetError` has no space in its class name, so the text
         # vocabulary does not see it; without the errno branch it was reported
@@ -73,10 +65,32 @@ class ClassifiedReasonTests(unittest.TestCase):
         mapped = friendly_error(OSError(errno.ECONNRESET, "socket closed"))
         self.assertEqual(mapped.code, "network_failure")
 
-    def test_extractor_parse_none_type_is_reported_as_extractor_changed(self) -> None:
-        mapped = friendly_error(TypeError("'NoneType' object is not subscriptable"))
-        self.assertEqual(mapped.code, "extractor_changed")
-        self.assertIn("unexpected format", mapped.message.lower())
+    def test_the_common_causes_lead_to_the_right_offer(self) -> None:
+        # Real yt-dlp messages, collected from about 130 sites.
+        cases = {
+            "ERROR: [Reddit] 6rrwyj: Account authentication is required. Use --cookies-from-browser or --cookies": ("login_required", "sign_in"),
+            "ERROR: [Douyin] 69: Fresh cookies (not necessarily logged in) are needed": ("login_required", "sign_in"),
+            "ERROR: [youtube] a: Sign in to confirm you\u2019re not a bot. Use --cookies-from-browser": ("verification_required", "sign_in"),
+            "ERROR: [youtube] a: Sign in to confirm your age. This video may be inappropriate for some users.": ("age_restricted", "sign_in"),
+            "ERROR: [youtube] a: Private video. Sign in if you've been granted access to this video": ("private", ""),
+            "ERROR: [youtube] a: This live stream recording is not available.": ("live_event", ""),
+            "ERROR: [archive.org] x: Unable to download webpage: HTTP Error 404: Not Found": ("unavailable", ""),
+            "ERROR: [sky:news] 1: Unable to download webpage: HTTP Error 403: Forbidden": ("refused", "update_engine"),
+            "ERROR: [likee] 7: Unable to extract video info; please report this issue on https://github.com/yt-dlp/yt-dlp/issues?q= , filling out": ("extractor_changed", "update_engine"),
+            "ERROR: [iqiyi] x: Unable to download webpage: Failed to resolve 'www.iqiyi.com' ([Errno 11002] getaddrinfo failed)": ("network_failure", "retry"),
+            "ERROR: [ArteTV] 1: Video is not available in this language edition of Arte or broadcast rights expired": ("unavailable", ""),
+            "ERROR: [DRM] The requested site is known to use DRM protection": ("drm_protected", ""),
+            "ERROR: [youtube] a: The uploader has not made this video available in your country": ("region_locked", ""),
+            "ERROR: Unsupported URL: https://example.com": ("unsupported_url", "update_engine"),
+            "ERROR: [youtube] a: Requested format is not available. Use --list-formats": ("format_unavailable", "retry"),
+        }
+        for message, expected in cases.items():
+            with self.subTest(message[:50]):
+                mapped = friendly_error(RuntimeError(message))
+                self.assertEqual((mapped.code, mapped.action), expected)
+
+    def test_a_title_cannot_be_mistaken_for_a_cause(self) -> None:
+        self.assertEqual(classify_yt_dlp_message("ERROR: [x] abc: Unable to extract title; please report this issue on  https://github.com/yt-dlp . Confirm you are on the latest version, use --cookies"), "extractor_changed")
 
 
 class OperationFailureLogTests(unittest.TestCase):
@@ -95,8 +109,8 @@ class OperationFailureLogTests(unittest.TestCase):
             )
         line = caught.output[0]
         self.assertIn("operation=probe", line)
-        self.assertIn("category=network_failure", line)
-        self.assertIn("reason=network_failure", line)
+        self.assertIn("category=site_down", line)
+        self.assertIn("reason=site_down", line)
         self.assertIn("exception=RuntimeError", line)
         self.assertNotIn("dQw4w9WgXcQ", line)
         self.assertNotIn("https://", line)
@@ -135,11 +149,17 @@ class SafeLoggerTests(unittest.TestCase):
         self.assertIn("reason=unrecognised", message)
         self.assertNotIn("nobody has a word", message)
 
-    def test_chatter_stays_unlabelled(self) -> None:
+    def test_chatter_is_not_kept(self) -> None:
         self.ydl_logger.info("[info] dQw4w9WgXcQ: Downloading subtitles: en")
-        self.ydl_logger.debug("[debug] something")
+        self.ydl_logger.debug("[youtube] dQw4w9WgXcQ: Downloading webpage")
         messages = [record.getMessage() for record in self.records]
-        self.assertEqual(messages, ["yt_dlp_info", "yt_dlp_debug"])
+        self.assertEqual(messages, ["yt_dlp_info"])
+
+    def test_a_listener_hears_what_the_log_leaves_out(self) -> None:
+        heard: list[str] = []
+        SafeYtDlpLogger(listener=heard.append).debug("[youtube:tab] page 3: Downloading API JSON")
+        self.assertEqual(heard, ["[youtube:tab] page 3: Downloading API JSON"])
+        self.assertEqual(self.records, [])
 
 
 class LoggingTests(unittest.TestCase):

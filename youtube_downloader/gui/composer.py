@@ -1,0 +1,740 @@
+"""From a pasted link to a download: the field, the modes and the card."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtWidgets import QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+
+from ..core import settings
+from ..core.engine import Engine
+from ..core.errors import ACTION_NONE, ACTION_RETRY, ACTION_SIGN_IN, ACTION_UPDATE_ENGINE, AppError, CancelledError
+from ..core.formats import nearest_quality
+from ..core.links import find_links, guess
+from ..core.models import (
+    AUDIO_BITRATES, COMMON_HEIGHTS, AnyRequest, DownloadMode, DownloadRequest, LinkDownloadRequest, PlaylistDownloadRequest, PlaylistInfo, PlaylistMedia,
+    PlaylistQuality, StreamPreference, SubtitleFormat, SubtitleSource, Trim, VideoInfo, estimate_audio_size_bytes, format_duration, format_size, parse_timestamp,
+)
+from . import pictures
+from .style import L, M, S
+from .tasks import Task
+from .themes import Colours
+from .widgets import Button, ElidedLabel, IconButton, ModeButton, Picker, ProgressLine, Switch, Themed, Thumbnail, TickDelegate, label, set_role
+
+MODES = (
+    (DownloadMode.VIDEO, "video", "Video"), (DownloadMode.AUDIO, "audio", "Audio"), (DownloadMode.THUMBNAIL, "thumbnail", "Thumbnail"),
+    (DownloadMode.SUBTITLES, "subtitles", "Subtitles"), (DownloadMode.PLAYLIST, "playlist", "Playlist"), (DownloadMode.QUEUE, "queue", "Batch"),
+)
+SINGLE_MODES = {DownloadMode.VIDEO, DownloadMode.AUDIO, DownloadMode.THUMBNAIL, DownloadMode.SUBTITLES}
+_FIX_LABELS = {ACTION_RETRY: "Try again", ACTION_SIGN_IN: "Sign in", ACTION_UPDATE_ENGINE: "Update and try again"}
+_HINTS = {
+    DownloadMode.PLAYLIST: "Paste a link to a playlist, channel or album.",
+    DownloadMode.QUEUE: "Paste several links, one per line. Each becomes its own download.",
+}
+
+
+def _heights() -> list[tuple[str, Any]]:
+    entries: list[tuple[str, Any]] = [("Best available", PlaylistQuality(4320))]
+    return entries + [(f"Up to {height}p", PlaylistQuality(height)) for height in COMMON_HEIGHTS]
+
+
+class Composer(QWidget, Themed):
+    """Reads what is pasted and turns it into download requests."""
+
+    ready = Signal(object)  # a list of requests to start
+    fix = Signal(str)  # an action from core.errors
+
+    def __init__(self, engine: Engine, preferences: settings.Preferences) -> None:
+        super().__init__()
+        self._engine = engine
+        self._preferences = preferences
+        self._task: Task | None = None
+        self._url = ""
+        self.info: VideoInfo | PlaylistInfo | None = None
+        self.picture_image: QImage | None = None
+        # The media kind the user chose by hand; it stays for the next link.
+        self._chosen: DownloadMode | None = None
+        self._mode = DownloadMode.VIDEO
+        self.folder = self._starting_folder()
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(M)
+        layout.addWidget(self._build_link())
+        layout.addLayout(self._build_modes())
+        layout.addWidget(self._build_card())
+        self._delay = QTimer(self)
+        self._delay.setSingleShot(True)
+        self._delay.timeout.connect(self._read_typed)
+        self._show_mode(DownloadMode.VIDEO)
+        self._show("hint")
+
+    # --------------------------------------------------------------- building
+
+    def _build_link(self) -> QWidget:
+        self.link = QLineEdit()
+        self.link.setProperty("role", "link")
+        self.link.setPlaceholderText("Paste a link, or drop one here")
+        self.link.setAccessibleName("Link")
+        self.link.textEdited.connect(self._on_typed)
+        self.link.returnPressed.connect(self._on_enter)
+        self.link.installEventFilter(self)
+        row = QHBoxLayout(self.link)
+        row.setContentsMargins(M, 0, S, 0)
+        self._link_icon = IconButton("link", "")
+        self._link_icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._link_icon.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.paste = IconButton("paste", "Paste", self.paste_from_clipboard)
+        self.erase = IconButton("close", "Clear", self.reset)
+        row.addWidget(self._link_icon)
+        row.addStretch(1)
+        row.addWidget(self.paste)
+        row.addWidget(self.erase)
+        self.erase.hide()
+        self.link.setTextMargins(34, 0, 40, 0)
+        return self.link
+
+    def _build_modes(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(2)
+        group = QButtonGroup(self)
+        self.modes: dict[DownloadMode, ModeButton] = {}
+        for mode, icon, text in MODES:
+            button = ModeButton(icon, text)
+            button.clicked.connect(lambda _checked=False, mode=mode: self._on_mode_clicked(mode))
+            group.addButton(button)
+            self.modes[mode] = button
+            row.addWidget(button)
+        row.addStretch(1)
+        return row
+
+    def _build_card(self) -> QWidget:
+        self.card = QFrame()
+        self.card.setProperty("role", "card")
+        outer = QVBoxLayout(self.card)
+        outer.setContentsMargins(L, L, L, L)
+        outer.setSpacing(M)
+
+        # What the link is.
+        top = QHBoxLayout()
+        top.setSpacing(L)
+        self.picture = Thumbnail(160, 90)
+        top.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignTop)
+        texts = QVBoxLayout()
+        texts.setSpacing(6)
+        self.title = label(role="heading", wrap=True)
+        self.title.setMaximumHeight(44)
+        self.meta = ElidedLabel(role="muted")
+        self.reading = ProgressLine()
+        self.message = label(role="muted", wrap=True)
+        self.whole = Button("Get the whole playlist instead", "quiet", "playlist", self._read_whole_playlist)
+        texts.addWidget(self.title)
+        texts.addWidget(self.meta)
+        texts.addWidget(self.reading)
+        texts.addWidget(self.message)
+        texts.addWidget(self.whole, 0, Qt.AlignmentFlag.AlignLeft)
+        texts.addStretch(1)
+        top.addLayout(texts, 1)
+        self._top = QWidget()
+        self._top.setLayout(top)
+        top.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self._top)
+
+        # A playlist's videos.
+        self.videos = QTreeWidget()
+        self.videos.setAccessibleName("Videos in this playlist")
+        self.videos.setHeaderHidden(True)
+        self.videos.setColumnCount(2)
+        self.videos.setRootIsDecorated(False)
+        self.videos.setUniformRowHeights(True)
+        self.videos.setMinimumHeight(210)
+        self.videos.setMaximumHeight(280)
+        self.videos.setItemDelegateForColumn(0, TickDelegate(self.videos))
+        self.videos.itemChanged.connect(lambda *_: self._count_videos())
+        self.every = Switch("Select every video", True)
+        self.every.clicked.connect(self._tick_every_video)
+        self.every_label = label("All videos", "muted")
+        ticks = QHBoxLayout()
+        ticks.setContentsMargins(0, 0, 0, 0)
+        ticks.addWidget(self.every)
+        ticks.addWidget(self.every_label)
+        ticks.addStretch(1)
+        self._ticks = QWidget()
+        self._ticks.setLayout(ticks)
+        outer.addWidget(self._ticks)
+        outer.addWidget(self.videos)
+
+        # Several links.
+        self.batch = QPlainTextEdit()
+        self.batch.setAccessibleName("Links, one per line")
+        self.batch.setPlaceholderText("One link per line")
+        self.batch.setFixedHeight(130)
+        self.batch.setTabChangesFocus(True)
+        self.batch.textChanged.connect(self._sync_button)
+        outer.addWidget(self.batch)
+
+        self._options = self._build_options()
+        outer.addWidget(self._options)
+
+        # The one row that is always the same.
+        bottom = QHBoxLayout()
+        bottom.setContentsMargins(0, 0, 0, 0)
+        bottom.setSpacing(S)
+        self.media = Picker("What to save")
+        self.media.currentIndexChanged.connect(lambda _index: self._fill_quality())
+        self.quality = Picker("Quality")
+        self.quality.currentIndexChanged.connect(lambda _index: self._on_quality())
+        self.more = Button("Options", "quiet", "options", self._toggle_options)
+        self.where = Button("", "quiet", "folder", self.choose_folder)
+        self.download = Button("Download", "primary", "download", self._start)
+        for widget in (self.media, self.quality, self.more, self.where):
+            bottom.addWidget(widget)
+        bottom.addStretch(1)
+        bottom.addWidget(self.download)
+        self._bottom = QWidget()
+        self._bottom.setLayout(bottom)
+        outer.addWidget(self._bottom)
+
+        self.repair = Button("", action=self._ask_for_fix)
+        outer.addWidget(self.repair, 0, Qt.AlignmentFlag.AlignLeft)
+        self._sync_folder()
+        return self.card
+
+    def _build_options(self) -> QWidget:
+        panel = QWidget()
+        grid = QGridLayout(panel)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(L)
+        grid.setVerticalSpacing(S)
+        grid.setColumnStretch(2, 1)
+        self._rows: dict[str, tuple[QWidget, ...]] = {}
+
+        def add(name: str, text: str, control: QWidget, hint: str = "") -> None:
+            row = grid.rowCount()
+            caption, note = label(text), label(hint, "muted")
+            grid.addWidget(caption, row, 0)
+            grid.addWidget(control, row, 1, Qt.AlignmentFlag.AlignLeft)
+            grid.addWidget(note, row, 2)
+            self._rows[name] = (caption, control, note)
+
+        clip = QWidget()
+        times = QHBoxLayout(clip)
+        times.setContentsMargins(0, 0, 0, 0)
+        times.setSpacing(S)
+        self.clip_start, self.clip_end = QLineEdit(), QLineEdit()
+        for edit, name in ((self.clip_start, "Clip start"), (self.clip_end, "Clip end")):
+            edit.setAccessibleName(name)
+            edit.setFixedWidth(86)
+            edit.textChanged.connect(self._sync_button)
+        times.addWidget(self.clip_start)
+        times.addWidget(label("to", "muted"))
+        times.addWidget(self.clip_end)
+        add("clip", "Only save", clip, "Leave empty for the whole thing. Example: 1:20 to 2:45")
+        self.smaller = Switch("Smaller file")
+        self.smaller.toggled.connect(lambda _on: self._fill_quality())
+        add("smaller", "Smaller file", self.smaller, "Same resolution, a little less detail")
+        self.track = Picker("Sound language")
+        self.track.currentIndexChanged.connect(lambda _index: self._sync_rows())
+        add("track", "Sound", self.track)
+        self.original = Switch("Keep the original sound too", True)
+        add("original", "Keep the original too", self.original, "Switch between them in your player")
+        self.cover = Switch("Cover art", self._preferences.flag(settings.EMBED_COVER, True))
+        self.cover.toggled.connect(lambda on: self._preferences.put(settings.EMBED_COVER, on))
+        add("cover", "Cover art", self.cover, "Puts the picture inside the MP3")
+        self.subtitle_format = Picker("Subtitle format")
+        self.subtitle_format.fill([("SRT, for most players", SubtitleFormat.SRT), ("VTT, for websites", SubtitleFormat.VTT)])
+        add("format", "Format", self.subtitle_format)
+        panel.hide()
+        return panel
+
+    # ----------------------------------------------------------------- states
+
+    def _show(self, state: str) -> None:
+        """Show the parts one state needs: hint, reading, item, list, batch, error."""
+
+        self._state = state
+        self.card.setVisible(state != "hint")
+        batch, playlist, item = state == "batch", state == "list", state == "item"
+        self._top.setVisible(not batch)
+        self.title.setVisible(state != "reading")
+        self.meta.setVisible(item or playlist or state == "reading")
+        self.reading.setVisible(state == "reading")
+        self.reading.set_percent(None if state == "reading" else 0.0)
+        self.message.setVisible(state == "error")
+        self.whole.setVisible(item and bool(getattr(self.info, "playlist_url", "")))
+        self.videos.setVisible(playlist)
+        self._ticks.setVisible(playlist)
+        self.batch.setVisible(batch)
+        self._bottom.setVisible(item or playlist or batch)
+        self.media.setVisible(playlist or batch)
+        self.repair.setVisible(state == "error" and bool(self.repair.text()))
+        if not (item or playlist or batch):
+            self._options.hide()
+        self._sync_rows()
+        self._sync_modes()
+        self._sync_button()
+
+    def _show_mode(self, mode: DownloadMode) -> None:
+        self._mode = mode
+        self.modes[mode].setChecked(True)
+
+    def _sync_modes(self) -> None:
+        """Leave a mode clickable only where the link has something for it."""
+
+        info = self.info if self._state == "item" else None
+        blocked: dict[DownloadMode, str] = {}
+        if isinstance(info, VideoInfo):
+            if not info.qualities:
+                blocked[DownloadMode.VIDEO] = "This link has no video"
+            if not info.audio_available:
+                blocked[DownloadMode.AUDIO] = "This link has no sound"
+            if not info.thumbnail_url:
+                blocked[DownloadMode.THUMBNAIL] = "This link has no thumbnail"
+            if not info.subtitle_tracks:
+                blocked[DownloadMode.SUBTITLES] = "This link has no subtitles"
+        elif self._state == "list":
+            blocked = dict.fromkeys(SINGLE_MODES, "Choose what to save in the card below")
+        for mode, button in self.modes.items():
+            button.setEnabled(mode not in blocked)
+            button.setToolTip(blocked.get(mode, ""))
+
+    # ---------------------------------------------------------------- reading
+
+    def eventFilter(self, watched: Any, event: Any) -> bool:
+        if watched is self.link and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+            self.reset()
+            return True
+        return super().eventFilter(watched, event)
+
+    def paste_from_clipboard(self) -> None:
+        self.take(QGuiApplication.clipboard().text())
+
+    def _on_typed(self, text: str) -> None:
+        self.erase.setVisible(bool(text))
+        self.paste.setVisible(not text)
+        if not text.strip():
+            self.reset()
+            return
+        # Long enough to finish typing, short enough to feel immediate.
+        self._delay.start(350)
+
+    def _read_typed(self) -> None:
+        text = self.link.text()
+        if find_links(text):
+            self.take(text)
+
+    def _on_enter(self) -> None:
+        if self.info is not None and self.download.isEnabled():
+            self._start()
+        else:
+            self._delay.stop()
+            if not self.take(self.link.text()):
+                self._show_error(AppError("That does not look like a link.", action=ACTION_NONE))
+
+    def take(self, text: str) -> bool:
+        """Use some pasted or dropped text.  Returns whether it had a link."""
+
+        found = find_links(text)
+        if not found:
+            return False
+        if len(found) > 1 or self._mode is DownloadMode.QUEUE:
+            known = find_links(self.batch.toPlainText())
+            self.batch.setPlainText("\n".join([*known, *(url for url in found if url not in known)]))
+            self._clear_link()
+            self._cancel_reading()
+            self.info = None
+            self._show_mode(DownloadMode.QUEUE)
+            self._open_batch()
+            return True
+        self.link.setText(found[0])
+        self.erase.show()
+        self.paste.hide()
+        self.read(found[0])
+        return True
+
+    def read(self, url: str) -> None:
+        """Find out what a link is.  A newer link replaces an older one."""
+
+        if url == self._url and (self._task is not None or self.info is not None):
+            return
+        self._cancel_reading()
+        self._url, self.info, self.picture_image = url, None, None
+        self.picture.set_picture(None)
+        self.picture.set_badge("")
+        first = guess(url)
+        self._show_mode(first.mode if first.mode is DownloadMode.PLAYLIST or self._chosen is None else self._chosen)
+        self.picture.set_icon({DownloadMode.PLAYLIST: "playlist", DownloadMode.AUDIO: "audio"}.get(first.mode, "video"))
+        self.meta.setText(f"Reading from {first.site}")
+        self._show("reading")
+        task = Task(lambda progress, cancelled: self._engine.inspect(url, progress=progress, cancel_check=cancelled))
+        # A slow answer for a link that has been replaced is ignored.
+        task.progress.connect(lambda event: task is self._task and event.phase == "waiting" and self.meta.setText(event.message))
+        task.done.connect(lambda info: task is self._task and self._on_read(info))
+        task.failed.connect(lambda error: task is self._task and self._on_unreadable(error))
+        self._task = task
+        task.start()
+
+    def read_again(self) -> None:
+        url, self._url = self._url, ""
+        if url:
+            self.read(url)
+
+    def _read_whole_playlist(self) -> None:
+        address = getattr(self.info, "playlist_url", "")
+        if address:
+            self.link.setText(address)
+            self.read(address)
+
+    def _cancel_reading(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            self._task = None
+
+    @property
+    def is_reading(self) -> bool:
+        return self._task is not None
+
+    def _clear_link(self) -> None:
+        self.link.clear()
+        self.erase.hide()
+        self.paste.show()
+
+    def reset(self) -> None:
+        self._delay.stop()
+        self._cancel_reading()
+        self._clear_link()
+        self._url, self.info = "", None
+        for edit in (self.clip_start, self.clip_end):
+            edit.clear()
+        if self._mode is DownloadMode.QUEUE:
+            self._open_batch()
+            return
+        self._show_mode(self._chosen or DownloadMode.VIDEO)
+        self._show("hint")
+
+    def _on_unreadable(self, error: AppError) -> None:
+        self._task = None
+        if not isinstance(error, CancelledError):
+            self._show_error(error)
+
+    def _show_error(self, error: AppError) -> None:
+        self.info = None
+        self.title.setText(guess(self._url).site if self._url else "")
+        self.message.setText(error.message)
+        self._repair = error.action
+        self.repair.setText(_FIX_LABELS.get(error.action, ""))
+        self._show("error")
+        self.title.setVisible(bool(self.title.text()))
+
+    def _ask_for_fix(self) -> None:
+        if self._repair == ACTION_RETRY:
+            self.read_again()
+        else:
+            self.fix.emit(self._repair)
+
+    def _on_read(self, info: VideoInfo | PlaylistInfo) -> None:
+        self._task = None
+        self.info = info
+        self.title.setText(info.title)
+        url = self._url
+        pictures.fetch(info.thumbnail_url or "", info.normalized_url, lambda picture: url == self._url and self._on_picture(picture))
+        if isinstance(info, PlaylistInfo):
+            self._show_mode(DownloadMode.PLAYLIST)
+            count = f"First {len(info.videos)} videos" if info.truncated else f"{len(info.videos)} video{'s' if len(info.videos) != 1 else ''}"
+            self.meta.setText(" \u00b7 ".join(part for part in (info.site, count) if part))
+            self.picture.set_icon("playlist")
+            self._fill_media()
+            self._fill_videos(info)
+            self._fill_quality()
+            self._show("list")
+            return
+        self._show_mode(self._mode_for(info))
+        self.meta.setText(" \u00b7 ".join(part for part in (info.site, info.uploader, "Live now" if info.is_live else "") if part))
+        self.picture.set_badge("" if info.is_live else format_duration(info.duration))
+        self._fill_tracks(info)
+        for edit in (self.clip_start, self.clip_end):
+            edit.clear()
+        self.clip_start.setPlaceholderText("0:00")
+        self.clip_end.setPlaceholderText(format_duration(info.duration) or "end")
+        self._fill_quality()
+        self._show("item")
+
+    def _on_picture(self, picture: QImage) -> None:
+        self.picture_image = picture
+        self.picture.set_picture(picture)
+
+    def _mode_for(self, info: VideoInfo) -> DownloadMode:
+        """What the user chose by hand, when the link has it."""
+
+        possible = {
+            DownloadMode.VIDEO: bool(info.qualities), DownloadMode.AUDIO: info.audio_available, DownloadMode.THUMBNAIL: bool(info.thumbnail_url),
+            DownloadMode.SUBTITLES: bool(info.subtitle_tracks),
+        }
+        if self._chosen is not None and possible[self._chosen]:
+            return self._chosen
+        first = guess(self._url).mode
+        return first if possible.get(first) else info.natural_mode
+
+    # ------------------------------------------------------------------ modes
+
+    def _on_mode_clicked(self, mode: DownloadMode) -> None:
+        self._mode = mode
+        if mode in SINGLE_MODES:
+            self._chosen = mode
+        if mode is DownloadMode.QUEUE:
+            if self._url and not self.batch.toPlainText().strip():
+                self.batch.setPlainText(self._url)
+            self._cancel_reading()
+            self._clear_link()
+            self._url, self.info = "", None
+            self._open_batch()
+        elif isinstance(self.info, VideoInfo) and mode is DownloadMode.PLAYLIST:
+            if self.info.playlist_url:
+                self._read_whole_playlist()
+                return
+            self._show_mode(self._mode_for(self.info))
+            self.meta.setText("This link is a single video, not a playlist")
+        elif isinstance(self.info, VideoInfo):
+            self._fill_quality()
+            self._show("item")
+        elif self._state in {"batch", "hint"}:
+            self._show("hint")
+        self.link.setPlaceholderText(_HINTS.get(mode, "Paste a link, or drop one here"))
+
+    def _open_batch(self) -> None:
+        self._fill_media()
+        self._fill_quality()
+        self._show("batch")
+
+    def _fill_media(self) -> None:
+        entries = [("Video", DownloadMode.VIDEO), ("Audio", DownloadMode.AUDIO), ("Subtitles", DownloadMode.SUBTITLES)]
+        if self._mode is DownloadMode.QUEUE:
+            entries.append(("Thumbnail", DownloadMode.THUMBNAIL))
+        self.media.fill(entries, self.media.value or self._chosen or guess(self._url).mode)
+
+    def _saving(self) -> DownloadMode:
+        """The media kind that will be saved, in whichever mode this is."""
+
+        if self._mode in SINGLE_MODES:
+            return self._mode
+        return self.media.value or DownloadMode.VIDEO
+
+    # ---------------------------------------------------------------- choices
+
+    def _fill_quality(self) -> None:
+        kind, info = self._saving(), self.info
+        entries: list[tuple[str, Any]] = []
+        select: Any = None
+        if kind is DownloadMode.VIDEO:
+            remembered = self._preferences.number(settings.LAST_QUALITY, 1080, 0, 4320)
+            if isinstance(info, VideoInfo):
+                preference = StreamPreference.SMALLER_FILE if self.smaller.isChecked() else StreamPreference.QUALITY
+                for quality in info.qualities:
+                    size = quality.size_for_preference(preference)
+                    parts = [quality.resolution_label, format_size(size) if size else "", "needs an HEVC player" if quality.needs_addon else ""]
+                    entries.append((" \u00b7 ".join(part for part in parts if part), quality))
+                select = nearest_quality(info.qualities, PlaylistQuality(remembered))
+            else:
+                entries = _heights()
+                select = PlaylistQuality(remembered)
+        elif kind is DownloadMode.AUDIO:
+            for bitrate in reversed(AUDIO_BITRATES):
+                size = estimate_audio_size_bytes(getattr(info, "duration", None), bitrate)
+                entries.append((" \u00b7 ".join(part for part in (f"MP3 {bitrate} kbps", format_size(size) if size else "") if part), bitrate))
+            select = self._preferences.number(settings.LAST_BITRATE, 320, 128, 320)
+        elif kind is DownloadMode.SUBTITLES:
+            if isinstance(info, VideoInfo):
+                written, automatic = info.manual_subtitle_tracks, info.automatic_subtitle_tracks
+                if len(written) > 1:
+                    entries.append((f"All {len(written)} languages", (SubtitleSource.MANUAL, "")))
+                entries += [(track.display_name, (SubtitleSource.MANUAL, track.language_code)) for track in written]
+                entries += [(f"{track.display_name}, automatic", (SubtitleSource.AUTO, track.language_code)) for track in automatic]
+            else:
+                entries = [("Written by the author", (SubtitleSource.MANUAL, "")), ("English, automatic", (SubtitleSource.AUTO, "en")), ("Arabic, automatic", (SubtitleSource.AUTO, "ar"))]
+        self.quality.fill(entries, select)
+        self.quality.setVisible(bool(entries))
+        self._sync_rows()
+        self._sync_button()
+
+    def _on_quality(self) -> None:
+        value = self.quality.value
+        if self._saving() is DownloadMode.AUDIO and isinstance(value, int):
+            self._preferences.put(settings.LAST_BITRATE, value)
+        elif value is not None and hasattr(value, "height") and value.height:
+            self._preferences.put(settings.LAST_QUALITY, value.height)
+        self._sync_rows()
+
+    def _fill_tracks(self, info: VideoInfo) -> None:
+        entries: list[tuple[str, Any]] = [("Original", "")]
+        entries += [(track.display_name, track.format_id) for track in info.audio_tracks if track.language_code]
+        self.track.fill(entries if len(entries) > 2 else entries[:1], "")
+
+    def _toggle_options(self) -> None:
+        self._options.setVisible(not self._options.isVisible())
+
+    def _sync_rows(self) -> None:
+        kind, item = self._saving(), isinstance(self.info, VideoInfo) and self._mode in SINGLE_MODES
+        quality = self.quality.value
+        useful = {
+            "clip": item and kind in {DownloadMode.VIDEO, DownloadMode.AUDIO},
+            "smaller": kind is DownloadMode.VIDEO and (not item or self.smaller.isChecked() or bool(getattr(quality, "has_smaller_alternative", False))),
+            "track": item and kind in {DownloadMode.VIDEO, DownloadMode.AUDIO} and self.track.count() > 1,
+            "original": item and kind is DownloadMode.VIDEO and bool(self.track.value),
+            "cover": kind is DownloadMode.AUDIO,
+            "format": kind is DownloadMode.SUBTITLES,
+        }
+        for name, widgets in self._rows.items():
+            for widget in widgets:
+                widget.setVisible(useful[name])
+        self.more.setVisible(any(useful.values()))
+        if not any(useful.values()):
+            self._options.hide()
+
+    # ----------------------------------------------------------------- videos
+
+    def _fill_videos(self, info: PlaylistInfo) -> None:
+        self.videos.blockSignals(True)
+        self.videos.clear()
+        rows = []
+        for video in info.videos:
+            row = QTreeWidgetItem([video.title, format_duration(video.duration) if video.selectable else video.unavailable_reason])
+            row.setData(0, Qt.ItemDataRole.UserRole, video.video_id)
+            row.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            row.setToolTip(0, video.title)
+            if video.selectable:
+                row.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
+                row.setCheckState(0, Qt.CheckState.Checked)
+            else:
+                row.setFlags(Qt.ItemFlag.NoItemFlags)
+            rows.append(row)
+        self.videos.addTopLevelItems(rows)
+        header = self.videos.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, header.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, header.ResizeMode.ResizeToContents)
+        self.videos.blockSignals(False)
+        self._count_videos()
+
+    def _ticked(self) -> tuple[str, ...]:
+        rows = (self.videos.topLevelItem(index) for index in range(self.videos.topLevelItemCount()))
+        return tuple(row.data(0, Qt.ItemDataRole.UserRole) for row in rows if row.checkState(0) is Qt.CheckState.Checked and row.flags() & Qt.ItemFlag.ItemIsUserCheckable)
+
+    def _tick_every_video(self) -> None:
+        state = Qt.CheckState.Checked if self.every.isChecked() else Qt.CheckState.Unchecked
+        self.videos.blockSignals(True)
+        for index in range(self.videos.topLevelItemCount()):
+            row = self.videos.topLevelItem(index)
+            if row.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                row.setCheckState(0, state)
+        self.videos.blockSignals(False)
+        self._count_videos()
+
+    def _count_videos(self) -> None:
+        if isinstance(self.info, PlaylistInfo):
+            ticked, total = len(self._ticked()), len(self.info.selectable_videos)
+            self.every.blockSignals(True)
+            self.every.setChecked(ticked == total)
+            self.every.blockSignals(False)
+            self.every._set_position(1.0 if ticked == total else 0.0)
+            self.every_label.setText(f"All {total} videos" if ticked == total else f"{ticked} of {total} videos")
+        self._sync_button()
+
+    # ----------------------------------------------------------------- folder
+
+    def _starting_folder(self) -> Path:
+        stored = self._preferences.text(settings.DESTINATION).strip()
+        if stored and Path(stored).is_dir():
+            return Path(stored)
+        downloads = Path.home() / "Downloads"
+        return downloads if downloads.is_dir() else Path.home()
+
+    def choose_folder(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        chosen = QFileDialog.getExistingDirectory(self, "Choose where to save", str(self.folder))
+        if chosen:
+            self.set_folder(Path(chosen))
+
+    def set_folder(self, folder: Path) -> None:
+        self.folder = folder
+        self._preferences.put(settings.DESTINATION, str(folder))
+        self._sync_folder()
+
+    def _sync_folder(self) -> None:
+        self.where.setText(self.folder.name or str(self.folder))
+        self.where.setToolTip(f"Saves to {self.folder}. Click to change.")
+
+    # ------------------------------------------------------------------ start
+
+    def _clip(self) -> Trim | None:
+        """The part to keep.  Raises ValueError for times that make no sense."""
+
+        texts = [edit.text().strip() for edit in (self.clip_start, self.clip_end)]
+        if not any(texts):
+            return None
+        start, end = (parse_timestamp(text) if text else None for text in texts)
+        duration = getattr(self.info, "duration", None)
+        if (texts[0] and start is None) or (texts[1] and end is None) or (end is not None and end <= (start or 0)) or (duration and (start or 0) >= duration):
+            raise ValueError
+        return Trim(start or 0.0, end)
+
+    def _sync_button(self) -> None:
+        if not hasattr(self, "download"):
+            return
+        text, enabled = "Download", True
+        if self._state == "batch":
+            count = len(find_links(self.batch.toPlainText()))
+            text, enabled = (f"Download {count} link{'s' if count != 1 else ''}" if count else "Download"), bool(count)
+        elif self._state == "list":
+            count = len(self._ticked())
+            text, enabled = (f"Download {count} video{'s' if count != 1 else ''}" if count else "Download"), bool(count)
+        elif isinstance(self.info, VideoInfo):
+            enabled = not self.info.is_live and (self.quality.value is not None or self._saving() is DownloadMode.THUMBNAIL)
+            try:
+                self._clip()
+                valid = True
+            except ValueError:
+                valid = enabled = False
+            for edit in (self.clip_start, self.clip_end):
+                if bool(edit.property("invalid")) == valid:
+                    edit.setProperty("invalid", not valid)
+                    edit.style().unpolish(edit)
+                    edit.style().polish(edit)
+        self.download.setText(text)
+        self.download.setEnabled(enabled)
+
+    def requests(self) -> list[AnyRequest]:
+        """What pressing Download would start."""
+
+        kind, choice = self._saving(), self.quality.value
+        source, language = choice if kind is DownloadMode.SUBTITLES and choice else (SubtitleSource.MANUAL, "")
+        shared: dict[str, Any] = {
+            "output_dir": self.folder, "audio_bitrate": choice if kind is DownloadMode.AUDIO else None,
+            "preference": StreamPreference.SMALLER_FILE if self.smaller.isChecked() else StreamPreference.QUALITY,
+            "subtitle_format": self.subtitle_format.value, "subtitle_source": source, "embed_cover": self.cover.isChecked(),
+        }
+        quality = choice if kind is DownloadMode.VIDEO else None
+        if self._state == "batch":
+            return [LinkDownloadRequest(url=url, media=kind, quality=quality, subtitle_language=language, **shared) for url in find_links(self.batch.toPlainText())]
+        if isinstance(self.info, PlaylistInfo):
+            return [PlaylistDownloadRequest(url=self.info.normalized_url, info=self.info, quality=quality, media=PlaylistMedia(kind.value), selected_video_ids=self._ticked(), **shared)]
+        if isinstance(self.info, VideoInfo):
+            return [DownloadRequest(
+                url=self.info.normalized_url, mode=kind, info=self.info, quality=quality, subtitle_language=language, audio_track_id=self.track.value or "",
+                keep_original_audio=self.original.isChecked(), trim=self._clip() if kind in {DownloadMode.VIDEO, DownloadMode.AUDIO} else None, **shared,
+            )]
+        return []
+
+    def _start(self) -> None:
+        requests = self.requests()
+        if not requests:
+            return
+        self.ready.emit(requests)
+        self.batch.clear()
+        self.reset()
+
+    def apply_colours(self, colours: Colours) -> None:
+        set_role(self.message, "muted")

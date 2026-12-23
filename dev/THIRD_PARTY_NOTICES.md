@@ -1,39 +1,42 @@
 # Third-party notices
 
-**This license applies to ClipDock's own code only.** ClipDock is MIT licensed
-(see `LICENSE`), and that permission does not extend to anything listed below.
-Each component keeps its own terms, and redistributing ClipDock means
-redistributing these too - so their obligations apply to you, not just to us.
-In particular, **PySide6 is LGPL**, which imposes real conditions on anyone who
-ships it, and FFmpeg is an LGPL build for the same reason.
+ClipDock's own code is MIT licensed (see `LICENSE`). That does not cover the parts below, which keep their own licences. Passing on the installer means passing these on too. The full texts come with each package, and are linked here.
 
-This project is intended for Windows 10/11 and uses the following third-party components. The complete license texts are distributed with the corresponding packages/builds and should accompany any redistributed application bundle.
+## In the installer
 
-## PySide6 / Qt for Python
+| Part | Version | Licence |
+| --- | --- | --- |
+| [Python](https://www.python.org/) | 3.14 | PSF-2.0 |
+| [PySide6 Essentials and Qt](https://www.qt.io/qt-for-python) | 6.11.2 | LGPL-3.0 |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | 2026.12.12 | Unlicense |
+| [yt-dlp-ejs](https://github.com/yt-dlp/ejs) | 0.9.0 | Unlicense; includes Meriyah (ISC) and Astring (MIT) |
+| [QuickJS-ng](https://github.com/quickjs-ng/quickjs) | 0.18.0 | MIT |
+| [curl_cffi](https://github.com/lexiforest/curl_cffi) and [curl-impersonate](https://github.com/lexiforest/curl-impersonate) | 0.17.1 | MIT; includes curl (curl licence), BoringSSL (Apache-2.0, ISC and OpenSSL), nghttp2 (MIT), zlib, Brotli (MIT) and Zstandard (BSD-3-Clause) |
+| [Requests](https://github.com/psf/requests) | 2.34.2 | Apache-2.0 |
+| [urllib3](https://github.com/urllib3/urllib3) | 2.8.1 | MIT |
+| [certifi](https://github.com/certifi/python-certifi) | 2026.10.23 | MPL-2.0 |
+| [charset-normalizer](https://github.com/jawah/charset_normalizer) | 3.5.3 | MIT |
+| [idna](https://github.com/kjd/idna) | 3.20 | BSD-3-Clause |
+| [Brotli](https://github.com/google/brotli) | 1.2.1 | MIT |
+| [PyCryptodomex](https://github.com/Legrandin/pycryptodome) | 3.24.2 | BSD-2-Clause and public domain |
+| [websockets](https://github.com/python-websockets/websockets) | 17.4 | BSD-3-Clause |
+| [cffi](https://github.com/python-cffi/cffi) | 2.1.1 | MIT |
+| [Lucide](https://lucide.dev/) icons | 1.96.0 | ISC; some from Feather (MIT) |
+| [PyInstaller](https://pyinstaller.org/) bootloader | 6.22 | GPL-2.0 with an exception for the programs it packs |
 
-- Version: 6.11.2
-- Project: https://www.pyside.org/
-- License: LGPL-3.0-only / GPL-3.0-only compatibility terms apply as described by the Qt for Python distribution.
+**Qt is LGPL.** Its files are ordinary DLLs in `_internal\PySide6`, so they can be replaced with another build of the same version. The source is at <https://download.qt.io/official_releases/QtForPython/>.
 
-## yt-dlp
+yt-dlp can also use Mutagen, which is GPL. ClipDock does not need it, so it is left out of the installer.
 
-- Version: 2026.08.19
-- Project: https://github.com/yt-dlp/yt-dlp
-- License: Unlicense (the Python package); the standalone executable includes its own third-party notices.
+## Downloaded when you ask for it
 
-## FFmpeg
+| Part | Version | Licence |
+| --- | --- | --- |
+| [FFmpeg](https://ffmpeg.org/) | 9.0.2, `n9.0.2-39-g7adfbe40dc`, win64 build by [BtbN](https://github.com/BtbN/FFmpeg-Builds) | GPL-3.0-or-later |
+| Newer yt-dlp and yt-dlp-ejs | whatever PyPI has | as above |
 
-- Version: 9.0.2
-- Windows build: FFmpeg-Builds `n9.0.2-39-g7adfbe40dc`, win64 GPL 9.0 archive from the archived `autobuild-2026-10-31-12-59` release
-- Project: https://ffmpeg.org/ and https://github.com/FFmpeg-Builds/FFmpeg-Builds
-- License: the build is distributed under the GPL configuration recorded in `vendor/ffmpeg/VERSION.txt` and the upstream FFmpeg license notices.
+FFmpeg is a program of its own that ClipDock starts; it is not linked into ClipDock. Both downloads are compared with a SHA-256 checksum first. Installers built with `-Full` contain FFmpeg, and then its licence applies to passing them on as well.
 
-The dependency fetch script verifies the archive SHA-256 and the extracted `ffmpeg.exe` SHA-256 value before installation. `ffprobe.exe` is not extracted and is not redistributed; the application never invokes it. Do not remove the accompanying license and source-information notices when redistributing a bundle.
+## What you save
 
-This list is complete for the current build. The subtitle, batch-queue, stream-preference, open-folder/play, theme, saved-theme, and cover-art features add no third-party component: captions are fetched by the already-pinned yt-dlp and written directly as `.srt`/`.vtt` with no converter, the queue and the preference logic are ordinary application code, opening folders and playing files use the standard Windows shell through Qt, the themes are stylesheet values defined in this repository, the theme preference is a JSON file written with the standard library, and cover art is fetched by yt-dlp and attached to the MP3 by the already-bundled FFmpeg using the postprocessor yt-dlp already ships.
-
-The two see-through themes once shipped - Glass and Transparent - called the Windows compositor over `ctypes`. Both have been removed, along with that module, because neither read well enough to keep. Nothing else in the application uses `ctypes`; the remaining `ctypes` import in the window is for the `WM_NCHITTEST` hit-test reply, which calls the window manager on the operating system already required to run the application. No Windows code is copied, linked, or redistributed.
-
-## Content use
-
-The application does not grant permission to copy third-party media. Users are responsible for having the necessary rights and for following applicable law and platform terms.
+None of this gives you rights to other people's videos and music. That is between you and them.

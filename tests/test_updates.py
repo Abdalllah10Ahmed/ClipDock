@@ -256,14 +256,7 @@ class ResultTests(unittest.TestCase):
 
 
 class DownloadableTests(unittest.TestCase):
-    """Pins the boundary around downloading and running an update.
-
-    The module now knows three addresses - the releases page, the endpoint that
-    describes it, and the download path an installer must come from - and the
-    last one is a prefix, not a page.  An asset on any other host is refused at
-    the point it is read, so a tampered reply cannot point the download
-    somewhere else.
-    """
+    """Pins the boundary around downloading and running an update."""
 
     def test_the_only_addresses_in_the_module_are_the_releases_page_its_api_and_the_download_path(self) -> None:
         addresses = {
@@ -417,10 +410,7 @@ class DownloadTests(unittest.TestCase):
             self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_the_github_release_cdn_redirect_is_accepted(self) -> None:
-        # GitHub does not serve release assets from github.com itself.  It
-        # redirects to a CDN, and the CDN host has changed before (objects ->
-        # github-releases -> release-assets), so every githubusercontent.com
-        # subdomain is trusted rather than one hard-coded name.
+        # GitHub does not serve release assets from github.com itself.
         hosts = (
             "objects.githubusercontent.com",
             "github-releases.githubusercontent.com",

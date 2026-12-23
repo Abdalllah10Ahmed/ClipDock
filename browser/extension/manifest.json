@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Save with ClipDock",
+  "version": "1.0",
+  "description": "Opens the current page or a link in the ClipDock app.",
+  "permissions": ["activeTab", "contextMenus"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Save with ClipDock" },
+  "icons": { "128": "icon.png" }
+}

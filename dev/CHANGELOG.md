@@ -1,19 +1,46 @@
 # Changelog
 
-All notable changes to ClipDock are recorded here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
-[semantic versioning](https://semver.org/spec/v2.0.0.html).
+The version number lives in `youtube_downloader/__init__.py`. Releases and their installers are on [GitHub](https://github.com/Abdalllah10Ahmed/ClipDock/releases).
 
-The authoritative version lives in `youtube_downloader/__init__.py` as
-`__version__`. It is mirrored in `scripts/clipdock.iss` as
-`#define ProductVersion`, and a test fails if the two disagree - so the number
-below is the number in the shipped program.
+## [0.6.0] - not released yet
 
-Release artefacts are attached to GitHub Releases rather than committed. The
-installer for a release is `ClipDock-Setup.exe`; verify it against the SHA-256
-printed at the end of `scripts/build_installer.ps1`.
+A new window, a new engine underneath it, and a lot less code. History and settings from 0.5 are kept.
 
-## [Unreleased]
+### New
+
+- **Paste, and it reads itself.** There is no Fetch button any more. ClipDock works out whether a link is a video, a song, a playlist, a channel or a picture, and shows a card with its thumbnail, its title and one quality picker. All six modes are still there for when you want something else from it.
+- **Several downloads at once,** one to six. Each has its own pause, continue, retry and cancel, and all of them survive a restart.
+- **Save only a part,** such as 1:20 to 2:45, cut to the frame.
+- **The download engine updates by itself.** Newer versions of yt-dlp are fetched from PyPI, checked, tried out in a separate process and only then used. No new ClipDock is needed when a site changes.
+- **Many more sites.** Requests can look like a browser's (curl_cffi), YouTube's challenge is solved locally (QuickJS), and when yt-dlp has no answer ClipDock reads the page itself. Threads, Reddit, Vimeo, Bloomberg, Reuters, IGN, NPR, NHL, Formula 1, Substack and others work that way now. `docs/SITES.md` has the tested list.
+- **Sites that need an account** can use your Firefox sign-in or a cookies file. It is only sent after a site has asked for it.
+- **A browser button** that sends the open page to ClipDock.
+- **Automatic subtitles,** next to the ones authors write.
+- **Themes:** match Windows, Light, Dark, Glass, Dawn and Dusk.
+
+### Changed
+
+- Failures say what happened and offer the button that helps: sign in, update the engine, install FFmpeg or try again.
+- A site that does not answer is given up on much sooner, dead addresses are skipped, and `http://` addresses are tried over `https://` first. On some connections that turns a minute into two seconds.
+- Playlists open without reading every video first, so sizes are no longer shown for each one.
+- Starting with Windows is off unless you tick it in the installer. If 0.5 turned it on, installing 0.6 turns it off again.
+- The program is smaller, because the parts of Qt it never used are left out.
+
+### Fixed
+
+- Continuing a playlist or a caption run no longer saves finished files a second time.
+- One private video no longer stops the whole playlist from opening.
+- Unlisted videos in a playlist can be chosen.
+- Leaving "merge audio" unticked no longer saves a video without sound.
+- SRT works on sites that only have VTT.
+- The progress bar no longer shows 100% before anything has arrived.
+- Removing FFmpeg works, a damaged copy is repaired, and closing the window while it downloads no longer breaks it.
+- The update prompt no longer claims that a download is running when none is.
+- A dropped connection in the middle of a file is retried instead of ending the download.
+
+### Removed
+
+- Eight of the ten themes, the history window (the download list replaces it) and the Fetch button.
 
 ## [0.5.3] - 2026-11-15
 
