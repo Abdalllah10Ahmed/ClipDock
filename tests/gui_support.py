@@ -8,6 +8,8 @@ from typing import Any, Callable
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Without real fonts every text has another width than on a real screen.
+os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Fonts"))
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 

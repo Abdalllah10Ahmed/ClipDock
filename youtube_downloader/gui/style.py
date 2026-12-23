@@ -30,7 +30,7 @@ def stylesheet(colours: Colours) -> str:
 
     QPushButton, QToolButton {{
         background: {c['field']}; border: 1px solid transparent; border-radius: {RADIUS}px;
-        min-height: {CONTROL_HEIGHT - 2}px; padding: 0 {M}px;
+        min-height: {CONTROL_HEIGHT - 2}px; max-height: {CONTROL_HEIGHT - 2}px; padding: 0 {M}px;
     }}
     QPushButton:hover, QToolButton:hover {{ background: {c['hover']}; }}
     QPushButton:focus, QToolButton:focus {{ border-color: {c['accent']}; }}

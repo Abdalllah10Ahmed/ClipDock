@@ -67,6 +67,8 @@ _PLAYER = re.compile(
 # A page that checks for a real browser before it shows anything.
 _WALLS = ("awsWafCookieDomainList", "sec-if-cpt-container", "cf-chl-", "<title>Just a moment...", "NG Guard", "captcha-delivery.com", "px-captcha", "<title>Client Challenge", "_Incapsula_Resource")
 _WALL_SIZE = 80_000
+# Answers that may be different for another browser.
+REFUSALS = (401, 403, 406, 429)
 
 
 def _on(address: str, sites: tuple[str, ...]) -> bool:
@@ -260,23 +262,20 @@ def make_extractor() -> type:
 
         # --------------------------------------------------------- any page
 
-        def _open(self, address: str, name: str) -> tuple[str, str, Any]:
+        def _open(self, address: str, name: str, *, referer: str = "") -> tuple[str, str, Any]:
             """The page, its final address, and yt-dlp's response object."""
 
             jar = self._downloader.cookiejar
             kept = {(cookie.domain, cookie.path, cookie.name) for cookie in jar}
             problem: Exception | None = None
             for browser in (None, "firefox", "safari"):
-                try:
-                    page, response = self._download_webpage_handle(address, name, impersonate=browser)
-                except ExtractorError as error:
-                    if getattr(error.cause, "status", None) not in {401, 403, 406, 429}:
-                        raise
-                    problem = problem or error
-                else:
-                    if len(page) > _WALL_SIZE or not any(mark in page for mark in _WALLS):
-                        return page, response.url, response
+                page, response = self._download_webpage_handle(address, name, impersonate=browser, expected_status=REFUSALS, headers={"Referer": referer} if referer else {})
+                if len(page) < _WALL_SIZE and any(mark in page for mark in _WALLS):
                     problem = ExtractorError("anti-bot challenge", expected=True)
+                elif response.status in REFUSALS:
+                    problem = problem or ExtractorError(f"HTTP Error {response.status}: the page was refused", expected=True)
+                else:
+                    return page, response.url, response
                 # A refusal comes with a cookie that gets the next try refused too.
                 for cookie in [item for item in jar if (item.domain, item.path, item.name) not in kept]:
                     jar.clear(cookie.domain, cookie.path, cookie.name)
@@ -320,8 +319,11 @@ def make_extractor() -> type:
                 elif not kind.startswith(("video/", "audio/")) and kind not in {"application/octet-stream", "binary/octet-stream", "application/mp4"}:
                     return None
             subtitles: dict[str, Any] = {}
+            live = False
             if extension == "m3u8":
                 formats, subtitles = self._extract_m3u8_formats_and_subtitles(address, name, "mp4", m3u8_id="hls", fatal=False, headers=headers)
+                parts = formats and self._download_webpage(formats[0]["url"], name, note="Checking for a live stream", errnote=False, fatal=False, headers=headers)
+                live = bool(parts) and "#EXTINF" in parts and not re.search(r"#EXT-X-(?:ENDLIST|PLAYLIST-TYPE:VOD)", parts)
             elif extension == "mpd":
                 formats, subtitles = self._extract_mpd_formats_and_subtitles(address, name, mpd_id="dash", fatal=False, headers=headers)
             else:
@@ -338,7 +340,7 @@ def make_extractor() -> type:
                 return None
             for item in formats:
                 item.setdefault("http_headers", headers)
-            return {"formats": formats, "subtitles": subtitles}
+            return {"formats": formats, "subtitles": subtitles, "is_live": live}
 
         def _player(self, address: str, page: str) -> dict[str, Any] | None:
             """A link to a player that yt-dlp has an extractor for."""
@@ -358,7 +360,11 @@ def make_extractor() -> type:
                 if found:
                     return [found]
             entries = []
-            for item in declared(page):
+            described = list(declared(page))
+            # News sites describe their next videos as well as this one.
+            here = urlsplit(address).path.rstrip("/")
+            own = [item for item in described if here and urlsplit(str(item.get("url") or item.get("@id") or "")).path.rstrip("/") == here]
+            for item in (own or described)[:25]:
                 content, player = (urljoin(address, plain(str(item.get(key) or ""))) if item.get(key) else "" for key in ("contentUrl", "embedUrl"))
                 found = content and self._streams(content, address, name) or player and self._player(player, address)
                 if found:
@@ -483,8 +489,12 @@ def make_extractor() -> type:
         def _vimeo(self, address: str, match: re.Match[str]) -> dict[str, Any]:
             """The player used on other sites, which does not ask to sign in."""
 
-            key = f"?h={match['key']}" if match["key"] else ""
-            return self.url_result(smuggle_url(f"https://player.vimeo.com/video/{match['id']}{key}", {"referer": "https://vimeo.com/"}), "Vimeo")
+            player = f"https://player.vimeo.com/video/{match['id']}" + (f"?h={match['key']}" if match["key"] else "")
+            page, _, _ = self._open(player, match["id"], referer="https://vimeo.com/")
+            config = self._search_json(r"\b(?:playerC|c)onfig\s*=", page, "player", match["id"])
+            if config.get("view") == 4:
+                raise ExtractorError("This video is protected by a password", expected=True)
+            return self._downloader.get_info_extractor("Vimeo")._parse_config(config, match["id"])
 
         def _bloomberg(self, address: str, match: re.Match[str]) -> dict[str, Any]:
             name = match["id"]

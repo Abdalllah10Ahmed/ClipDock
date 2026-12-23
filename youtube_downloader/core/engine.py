@@ -10,6 +10,7 @@ import re
 import shutil
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
@@ -43,11 +44,11 @@ _RETRY_CODES = frozenset({"network_failure", "site_down", "rate_limited", "downl
 _BLOCKED_CODES = frozenset({"refused", "network_failure", "verification_required", "extractor_changed"})
 _SIGN_IN_CODES = frozenset({"login_required", "age_restricted", "verification_required", "private", "premium"})
 # Failures after which the page itself is read, without yt-dlp's own rules for
-# the site.  "unavailable" is among them because an address yt-dlp made up can be
-# gone while the page is fine.
-_PAGE_CODES = frozenset({"unsupported_url", "extractor_changed", "refused", "verification_required", "unavailable", "download_failed", "no_media", "format_unavailable", "site_down"})
+# the site.  "not_found" is among them because an address yt-dlp worked out can
+# be gone while the page is fine; a site that says "removed" is believed.
+_PAGE_CODES = frozenset({"unsupported_url", "extractor_changed", "refused", "verification_required", "not_found", "download_failed", "no_media", "format_unavailable", "site_down"})
 # Answers that solving YouTube's challenge would not change.
-_FINAL_CODES = frozenset({"private", "age_restricted", "region_locked", "premium", "live_event", "copyright", "unavailable", "rate_limited", "network_failure"})
+_FINAL_CODES = frozenset({"private", "age_restricted", "region_locked", "premium", "live_event", "copyright", "unavailable", "not_found", "rate_limited", "network_failure"})
 # When these hit several videos in a row the site has stopped answering, and
 # asking for the next two hundred would only make it worse.
 _STOP_CODES = frozenset({"rate_limited", "verification_required", "network_failure", "site_down"})
@@ -281,12 +282,13 @@ class Engine:
         if len(entries) == 1 and entries[0].get("formats"):
             # A post that wraps a single video.
             return self._describe_video(entries[0], url, via, entry or 1)
-        videos = [video for position, item in enumerate(entries[:MAX_PLAYLIST_VIDEOS], 1) if (video := self._describe_entry(item, url, via, position))]
+        title = _one_line(raw.get("title") or raw.get("uploader") or "Playlist")
+        videos = [video for position, item in enumerate(entries[:MAX_PLAYLIST_VIDEOS], 1) if (video := self._describe_entry(item, url, via, position, title))]
         if not any(video.selectable for video in videos):
             raise ExtractionError("Nothing in this playlist can be downloaded.", code="empty_playlist", action=ACTION_NONE)
         return PlaylistInfo(
             playlist_id=str(raw.get("id") or url),
-            title=_one_line(raw.get("title") or raw.get("uploader") or "Playlist"),
+            title=title,
             videos=tuple(videos),
             normalized_url=url,
             site=links.site_name(url),
@@ -294,13 +296,13 @@ class Engine:
             truncated=len(entries) > MAX_PLAYLIST_VIDEOS,
         )
 
-    def _describe_entry(self, item: dict[str, Any], page: str, via: tuple[str, ...], position: int) -> VideoInfo | None:
+    def _describe_entry(self, item: dict[str, Any], page: str, via: tuple[str, ...], position: int, listed_in: str) -> VideoInfo | None:
         if item.get("formats"):
             return self._describe_video(item, page, via, position)
         address = str(item.get("url") or item.get("webpage_url") or "")
         if not address:
             return None
-        title = _one_line(item.get("title") or item.get("id") or address)
+        title = _one_line(item.get("title")) or f"{listed_in} ({position})"
         reason = _CLOSED_TITLES.get(title) or _CLOSED_AVAILABILITY.get(str(item.get("availability") or ""), "")
         if not reason and item.get("live_status") == "is_upcoming":
             reason = "Not started yet"
@@ -549,7 +551,7 @@ class Engine:
                 problem = friendly_error(error)
                 if "download_ranges" in options and problem.code in {"ffmpeg_failed", "refused", "download_failed"} and (raw is None or "no sound" in str(error)):
                     # Some sites turn FFmpeg away, and only it can fetch a part.
-                    relay.emit("waiting", None, "This site only gives out whole files, so the clip is cut afterwards", force=True)
+                    relay.emit("waiting", None, "Getting the whole file first, the clip is cut afterwards", force=True)
                     for name in ("download_ranges", "force_keyframes_at_cuts", "external_downloader_args"):
                         options.pop(name, None)
                     plan = self._plan(replace(request, trim=None))
@@ -927,14 +929,30 @@ def _cover_art(module: ytdlp.YtDlp, ydl: Any) -> Any:
 def fetch_image(address: str, *, referer: str = "", limit: int = MAX_IMAGE_BYTES) -> bytes:
     """Download a picture, refusing anything that is not one."""
 
-    headers = {"User-Agent": _BROWSER_AGENT, "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"}
-    if referer:
-        headers["Referer"] = referer
-    with urllib.request.urlopen(urllib.request.Request(address, headers=headers), timeout=30) as response:
-        payload = response.read(limit + 1)
+    # AVIF is left out, because neither Qt nor older Windows can show it.
+    headers = {"Accept": "image/webp,image/png,image/jpeg,image/*;q=0.8", **({"Referer": referer} if referer else {})}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": _BROWSER_AGENT, **headers}), timeout=30) as response:
+            payload = response.read(limit + 1)
+    except urllib.error.HTTPError as error:
+        if error.code not in {401, 403, 406}:
+            raise
+        payload = _fetch_as_browser(address, headers) or b""
+        if not payload:
+            raise
     if len(payload) > limit or not image_extension(payload, strict=True):
         raise DownloadFailure("The site did not send a picture.", code="thumbnail_invalid")
     return payload
+
+
+def _fetch_as_browser(address: str, headers: dict[str, str]) -> bytes | None:
+    try:
+        from curl_cffi import requests
+
+        answer = requests.get(address, headers=headers, impersonate="chrome", timeout=30)
+    except Exception:
+        return None
+    return answer.content if answer.ok else None
 
 
 def image_extension(payload: bytes, *, strict: bool = False) -> str:

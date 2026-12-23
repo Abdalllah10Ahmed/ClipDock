@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -17,14 +18,18 @@ def main(argv: list[str] | None = None) -> int:
 
     from .core.browser_button import link_from
 
-    checking = "--check" in arguments
-    if checking:
+    if "--check" in arguments:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    link = next((found for argument in arguments if (found := link_from(argument))), "")
+        with tempfile.TemporaryDirectory(prefix="clipdock-check-", ignore_cleanup_errors=True) as folder:
+            # Settings and history belong to the person, not to a build.
+            os.environ["LOCALAPPDATA"] = folder
+            from .gui.app import self_check
 
-    from .gui.app import run, self_check
+            return self_check("--allow-missing-ffmpeg" in arguments)
 
-    return self_check("--allow-missing-ffmpeg" in arguments) if checking else run(link)
+    from .gui.app import run
+
+    return run(next((found for argument in arguments if (found := link_from(argument))), ""))
 
 
 if __name__ == "__main__":

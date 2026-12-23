@@ -33,7 +33,7 @@ Six looks: match Windows, Light, Dark, Glass, Dawn and Dusk.
 Download `ClipDock-Setup.exe` from the [latest release](https://github.com/Abdalllah10Ahmed/ClipDock/releases/latest) and run it. It installs for you only and does not need an administrator.
 
 - The installer is not signed, because certificates cost money every year. Windows will say it does not know the publisher; choose **More info**, then **Run anyway**.
-- Joining video with sound, and making MP3s, needs FFmpeg. If your computer does not have it, ClipDock offers to download it (about 190 MB, once).
+- Joining video with sound, and making MP3s, needs FFmpeg. If your computer does not have it, ClipDock offers to download it (195 MB, once).
 
 Windows 10 or 11, 64-bit. The Glass theme needs Windows 11.
 

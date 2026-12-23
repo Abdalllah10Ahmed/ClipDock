@@ -90,6 +90,7 @@ CAUSES: tuple[Cause, ...] = (
         DependencyError,
     ),
     Cause("drm_protected", ("drm protect", "drm-protect", "use drm", "widevine", "fairplay"), "This is copy-protected (DRM), so it cannot be downloaded."),
+    Cause("password", ("protected by a password", "password protected", "password-protected", "--video-password"), "This is protected with a password, so ClipDock cannot open it."),
     Cause("private", ("private video", "video is private", "members-only", "members only", "join this channel"), "This is private or for members only."),
     Cause(
         "age_restricted",
@@ -105,7 +106,7 @@ CAUSES: tuple[Cause, ...] = (
     Cause(
         "verification_required",
         ("confirm you are not a bot", "confirm you're not a bot", "confirm you\u2019re not a bot", "anti-bot challenge", "attention required! | cloudflare", "captcha"),
-        "The site wants to check that you are not a bot. Signing in, or waiting a while, usually helps.",
+        "The site wants to check that you are not a bot. Signing in, or waiting a while, can help.",
         ACTION_SIGN_IN,
         DownloadFailure,
     ),
@@ -134,10 +135,11 @@ CAUSES: tuple[Cause, ...] = (
         "unavailable",
         (
             "video unavailable", "video is unavailable", "has been removed", "has been deleted", "been terminated", "no longer available", "does not exist", "isn't available", "is not available",
-            "http error 404", "http error 410", "page not found", "video not found", "account has been suspended", "community guidelines",
+            "video not found", "account has been suspended", "community guidelines",
         ),
         "This was removed, or the link is wrong.",
     ),
+    Cause("not_found", ("http error 404", "http error 410", "page not found"), "There is nothing at this address. It was removed, or the link is wrong."),
     Cause("no_media", ("no video could be found", "there is no video", "no media found", "no video formats found", "does not have a video", "no downloadable"), "There is no video or audio in this post."),
     Cause(
         "unsupported_url",
@@ -157,6 +159,7 @@ CAUSES: tuple[Cause, ...] = (
         "network_failure",
         (
             "timed out", "timeout", "connection reset", "connection was reset", "connection refused", "connection aborted", "forcibly closed", "remote end closed", "recv failure", "send failure", "empty reply",
+            "failed to perform, curl", "incompleteread", "connection broken", "eof occurred",
             "failed to connect", "temporary failure in name resolution", "getaddrinfo", "failed to resolve", "could not resolve", "network is unreachable", "unreachable network", "ssl:", "ssl connect error",
             "certificate verify failed",
         ),

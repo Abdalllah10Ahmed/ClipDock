@@ -372,6 +372,72 @@ class LookTests(WindowTestCase):
                 if control.isVisibleTo(self.window) and control.isEnabled() and not control.testAttribute(main_window.Qt.WidgetAttribute.WA_TransparentForMouseEvents):
                     self.assertTrue(control.accessibleName() or getattr(control, "text", str)(), control)
 
+    def fits(self) -> None:
+        """Nothing on the page is wider than the place it is shown in."""
+
+        wait(lambda: False, 0.05)
+        area = self.window.pages.currentWidget()
+        self.assertLessEqual(area.widget().minimumSizeHint().width(), area.viewport().width())
+        for widget in area.widget().findChildren(QAbstractButton):
+            if widget.isVisible():
+                edge = widget.mapTo(area.viewport(), widget.rect().topRight()).x()
+                self.assertLessEqual(edge, area.viewport().width(), widget.accessibleName() or widget.text())
+
+    def test_nothing_is_cut_off_in_a_small_window(self) -> None:
+        folder = self.folder / "A folder with a really long name that somebody chose years ago and never changed"
+        folder.mkdir(parents=True)
+        self.composer.set_folder(folder)
+        for width in (780, main_window.NARROW, 1060):
+            self.window.resize(width, 560)
+            for name in ("one", "list", "song", "broken"):
+                with self.subTest(width=width, link=name):
+                    self.paste(link(name))
+                    if name != "broken":
+                        self.composer._options.show()
+                    self.fits()
+            self.composer.modes[DownloadMode.QUEUE].click()
+            self.fits()
+            self.composer.modes[DownloadMode.VIDEO].click()
+            self.window.go("settings")
+            self.fits()
+            self.window.go("all")
+
+    def test_a_small_window_shows_the_sidebar_as_icons_with_names(self) -> None:
+        self.window.resize(1060, 700)
+        self.assertEqual(self.window.nav["failed"].text().strip(), "Needs attention")
+        self.window.resize(780, 560)
+        wait(lambda: False, 0.05)
+        self.assertEqual(self.window.nav["failed"].text(), "")
+        self.assertEqual(self.window.nav["failed"].toolTip(), "Needs attention")
+
+    def test_a_picker_shrinks_with_its_entries(self) -> None:
+        picker = self.composer.quality
+        picker.fill([("2160p 60fps \u00b7 1.9 GB \u00b7 needs an HEVC player", 1)])
+        wide = picker.minimumSizeHint().width()
+        picker.fill([("Up to 720p", 1)])
+        self.assertLess(picker.minimumSizeHint().width(), wide / 1.5)
+
+    def test_a_short_folder_name_is_shown_whole(self) -> None:
+        self.window.resize(1060, 740)
+        self.paste(link("one"))
+        wait(lambda: False, 0.05)
+        self.assertEqual(self.composer.where.text().strip(), "Downloads")
+        self.assertGreaterEqual(self.composer.where.width(), self.composer.where.sizeHint().width())
+
+    def test_an_open_card_does_not_share_the_page_with_an_empty_list(self) -> None:
+        self.assertTrue(self.window.list.empty.isVisible())
+        self.paste(link("one"))
+        self.assertFalse(self.window.list.empty.isVisible())
+        self.composer.reset()
+        self.assertTrue(self.window.list.empty.isVisible())
+
+    def test_changing_the_page_leaves_no_button_in_focus(self) -> None:
+        self.save("song")
+        self.finish()
+        self.composer.link.setFocus()
+        self.window.go("done")
+        self.assertFalse(isinstance(self.app.focusWidget(), QAbstractButton))
+
     def test_the_mouse_wheel_never_changes_a_choice(self) -> None:
         event = mock.Mock()
         self.composer.quality.wheelEvent(event)

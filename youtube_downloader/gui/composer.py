@@ -22,7 +22,7 @@ from . import pictures
 from .style import L, M, S
 from .tasks import Task
 from .themes import Colours
-from .widgets import Button, ElidedLabel, IconButton, ModeButton, Picker, ProgressLine, Switch, Themed, Thumbnail, TickDelegate, label, set_role
+from .widgets import Button, ElidedButton, ElidedLabel, IconButton, ModeButton, Picker, ProgressLine, Switch, Themed, Thumbnail, TickDelegate, label, set_role
 
 MODES = (
     (DownloadMode.VIDEO, "video", "Video"), (DownloadMode.AUDIO, "audio", "Audio"), (DownloadMode.THUMBNAIL, "thumbnail", "Thumbnail"),
@@ -46,6 +46,7 @@ class Composer(QWidget, Themed):
 
     ready = Signal(object)  # a list of requests to start
     fix = Signal(str)  # an action from core.errors
+    state_changed = Signal(str)
 
     def __init__(self, engine: Engine, preferences: settings.Preferences) -> None:
         super().__init__()
@@ -58,6 +59,7 @@ class Composer(QWidget, Themed):
         # The media kind the user chose by hand; it stays for the next link.
         self._chosen: DownloadMode | None = None
         self._mode = DownloadMode.VIDEO
+        self._compact = False
         self.folder = self._starting_folder()
 
         layout = QVBoxLayout(self)
@@ -130,11 +132,13 @@ class Composer(QWidget, Themed):
         self.meta = ElidedLabel(role="muted")
         self.reading = ProgressLine()
         self.message = label(role="muted", wrap=True)
+        self.repair = Button("", action=self._ask_for_fix)
         self.whole = Button("Get the whole playlist instead", "quiet", "playlist", self._read_whole_playlist)
         texts.addWidget(self.title)
         texts.addWidget(self.meta)
         texts.addWidget(self.reading)
         texts.addWidget(self.message)
+        texts.addWidget(self.repair, 0, Qt.AlignmentFlag.AlignLeft)
         texts.addWidget(self.whole, 0, Qt.AlignmentFlag.AlignLeft)
         texts.addStretch(1)
         top.addLayout(texts, 1)
@@ -188,7 +192,7 @@ class Composer(QWidget, Themed):
         self.quality = Picker("Quality")
         self.quality.currentIndexChanged.connect(lambda _index: self._on_quality())
         self.more = Button("Options", "quiet", "options", self._toggle_options)
-        self.where = Button("", "quiet", "folder", self.choose_folder)
+        self.where = ElidedButton("", "quiet", "folder", self.choose_folder)
         self.download = Button("Download", "primary", "download", self._start)
         for widget in (self.media, self.quality, self.more, self.where):
             bottom.addWidget(widget)
@@ -197,9 +201,6 @@ class Composer(QWidget, Themed):
         self._bottom = QWidget()
         self._bottom.setLayout(bottom)
         outer.addWidget(self._bottom)
-
-        self.repair = Button("", action=self._ask_for_fix)
-        outer.addWidget(self.repair, 0, Qt.AlignmentFlag.AlignLeft)
         self._sync_folder()
         return self.card
 
@@ -276,6 +277,7 @@ class Composer(QWidget, Themed):
         self._sync_rows()
         self._sync_modes()
         self._sync_button()
+        self.state_changed.emit(state)
 
     def _show_mode(self, mode: DownloadMode) -> None:
         self._mode = mode
@@ -664,8 +666,18 @@ class Composer(QWidget, Themed):
         self._sync_folder()
 
     def _sync_folder(self) -> None:
-        self.where.setText(self.folder.name or str(self.folder))
+        self.where.setText("" if self._compact else self.folder.name or str(self.folder))
         self.where.setToolTip(f"Saves to {self.folder}. Click to change.")
+        self.where.setAccessibleName(f"Folder: {self.folder}")
+
+    def set_compact(self, compact: bool) -> None:
+        """Leave the words off two buttons when there is little room."""
+
+        self._compact = compact
+        self.more.setText("" if compact else "Options")
+        self.more.setToolTip("Options" if compact else "")
+        self.more.setAccessibleName("Options")
+        self._sync_folder()
 
     # ------------------------------------------------------------------ start
 

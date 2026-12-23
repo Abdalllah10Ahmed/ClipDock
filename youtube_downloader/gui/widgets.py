@@ -6,7 +6,10 @@ from typing import Any, Callable
 
 from PySide6.QtCore import QEasingCurve, QObject, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Property, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPalette
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolButton, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionViewItem, QStylePainter, QToolButton,
+    QWidget,
+)
 
 from . import icons
 from .themes import Colours, colour
@@ -49,6 +52,8 @@ class Button(QPushButton, Themed):
         self._icon = icon
         self.setText(text)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        # The ring is for people using the keyboard; a click should not leave one.
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         if role:
             self.setProperty("role", role)
         if action is not None:
@@ -63,6 +68,31 @@ class Button(QPushButton, Themed):
             primary = self.property("role") == "primary"
             self.setIcon(icons.icon(self._icon, colours.on_accent if primary else colours.muted, colours.muted, checked=colours.accent if self.isCheckable() else None))
             self.setIconSize(QSize(18, 18))
+
+
+class ElidedButton(Button):
+    """A button whose words give way when there is little room."""
+
+    def __init__(self, text: str, role: str = "", icon: str = "", action: Callable[[], object] | None = None) -> None:
+        super().__init__(text, role, icon, action)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        return QSize(min(hint.width(), 200), hint.height())
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        return QSize(min(hint.width(), 72), hint.height())
+
+    def paintEvent(self, event: Any) -> None:
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        missing = super().sizeHint().width() - self.width()
+        if missing > 0:
+            room = self.fontMetrics().horizontalAdvance(self.text()) - missing
+            option.text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideMiddle, room)
+        QStylePainter(self).drawControl(QStyle.ControlElement.CE_PushButton, option)
 
 
 class IconButton(QToolButton, Themed):
@@ -128,6 +158,10 @@ class Picker(QComboBox, Themed):
         self.addItems([text for text, _ in entries])
         self.setCurrentIndex(self._values.index(select) if select in self._values else 0 if entries else -1)
         self.blockSignals(False)
+
+    def minimumSizeHint(self) -> QSize:
+        # Qt never works its own answer out again when the entries change.
+        return self.sizeHint()
 
     @property
     def value(self) -> Any:

@@ -120,6 +120,25 @@ class PageTests(SiteTestCase):
         self.assertIsInstance(info, PlaylistInfo)
         self.assertEqual([video.title for video in info.videos], ["Part 1", "Part 2"])
 
+    def test_the_pages_own_video_wins_over_the_next_ones(self) -> None:
+        own = described(name="This one", url=f"{self.home}/story.html", contentUrl=f"{self.home}/full.mp4")
+        following = described(name="Next", url=f"{self.home}/next.html", contentUrl=f"{self.home}/silent.mp4")
+        self.assertEqual(self.engine.inspect(self.page("story", following + own)).title, "This one")
+
+    def test_several_players_are_listed_by_name(self) -> None:
+        frames = "".join(f'<iframe src="https://www.youtube.com/embed/{code}"></iframe>' for code in ("aqz-KE-bpKQ", "eRsGyueVLvQ"))
+        info = self.engine.inspect(self.page("two", frames + "<script>window.stop = 1</script>"))
+        self.assertEqual([video.title for video in info.videos], ["Story two (1)", "Story two (2)"])
+        self.assertTrue(all("youtube.com" in video.normalized_url for video in info.videos))
+
+    def test_a_live_stream_is_recognised(self) -> None:
+        folder = media_folder()
+        for name, ending in (("live", ""), ("ended", "#EXT-X-ENDLIST\n")):
+            (folder / f"{name}.m3u8").write_text(f"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nfull.mp4\n{ending}", encoding="utf-8")
+            with self.subTest(name):
+                info = self.engine.inspect(self.page(f"{name}-page", f'<script>play("{self.home}/{name}.m3u8")</script>'))
+                self.assertIs(info.is_live, not ending)
+
     def test_a_podcast_page_lists_its_episodes(self) -> None:
         feed = media_folder() / "feed.xml"
         items = "".join(f"<item><title>Episode {number}</title><enclosure url='{self.home}/sound.m4a?e={number}' type='audio/mp4'/></item>" for number in (1, 2))
@@ -134,9 +153,19 @@ class PageTests(SiteTestCase):
         self.assertEqual(caught.exception.code, "unsupported_url")
 
     def test_a_check_for_robots_is_named_as_such(self) -> None:
+        address = self.page("wall", "<script>window.awsWafCookieDomainList = []</script>")
+        for refusals in ({}, {"/wall.html": [403, 99]}):
+            self.site.refusals, self.site.refusal_text = refusals, "NG Guard"
+            with self.subTest(refusals), self.assertRaises(AppError) as caught:
+                self.engine.inspect(address)
+            self.assertEqual((caught.exception.code, caught.exception.action), ("verification_required", "sign_in"))
+
+    def test_a_plain_refusal_is_not_called_a_robot_check(self) -> None:
+        address = self.page("closed", "")
+        self.site.refusals = {"/closed.html": [403, 99]}
         with self.assertRaises(AppError) as caught:
-            self.engine.inspect(self.page("wall", "<script>window.awsWafCookieDomainList = []</script>"))
-        self.assertEqual((caught.exception.code, caught.exception.action), ("verification_required", "sign_in"))
+            self.engine.inspect(address)
+        self.assertEqual(caught.exception.code, "refused")
 
 
 class LadderTests(unittest.TestCase):
@@ -154,6 +183,11 @@ class LadderTests(unittest.TestCase):
         self.assertIsNone(self.another("https://a.test/v", "login_required"))
         self.assertEqual(self.another("https://vimeo.com/1084537", "login_required"), ("impersonate", "page"))
         self.assertEqual(self.another("https://vimeo.com/1084537", "login_required", browser="firefox"), ("sign_in",))
+
+    def test_a_site_that_says_removed_is_believed(self) -> None:
+        self.assertIsNone(self.another("https://a.test/v", "unavailable"))
+        self.assertEqual(self.another("https://a.test/v", "not_found"), ("impersonate", "page"))
+        self.assertIsNone(self.another("https://www.youtube.com/watch?v=1", "not_found"))
 
     def test_every_wait_can_be_called_the_way_yt_dlp_calls_it(self) -> None:
         from youtube_downloader.core.progress import ProgressRelay

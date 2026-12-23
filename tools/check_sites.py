@@ -103,7 +103,8 @@ def _save(engine: Engine, site: Site, link: str, folder: Path, duration: float |
 def check(engine: Engine, site: Site, folder: Path | None = None) -> Result:
     started = time.monotonic()
     outcome, detail, how = "FAILS", "", ""
-    for link in site.links:
+    # A site that should work gets a second chance, since connections drop.
+    for link in (*site.links, site.links[0]) if site.kind in PLAYABLE else site.links:
         try:
             info = engine.inspect(link)
             kind = _kind_of(info, link)
@@ -123,7 +124,7 @@ def check(engine: Engine, site: Site, folder: Path | None = None) -> Result:
             elif site.kind == "not working":
                 outcome = "known"
             else:
-                outcome = "offline" if error.code in _OFFLINE else "gone" if error.code == "unavailable" else "FAILS"
+                outcome = "offline" if error.code in _OFFLINE else "gone" if error.code in {"unavailable", "not_found"} else "FAILS"
         if outcome in {"works", "refused"}:
             break
     return Result(site, outcome, detail, time.monotonic() - started, how)

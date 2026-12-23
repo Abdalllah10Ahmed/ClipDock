@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -105,6 +106,19 @@ class BinaryDiscoveryTests(unittest.TestCase):
         roots = application_roots()
         self.assertTrue(roots)
         self.assertEqual(len(roots), len(set(roots)))
+
+
+class SelfCheckTests(unittest.TestCase):
+    def test_a_check_starts_the_program_and_leaves_no_trace(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
+            done = subprocess.run(
+                [sys.executable, "-m", "youtube_downloader", "--check"],
+                cwd=Path(__file__).resolve().parents[1],
+                env={**os.environ, "LOCALAPPDATA": profile, "QT_QPA_PLATFORM": "offscreen"},
+                capture_output=True, text=True, timeout=180,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(list(Path(profile).iterdir()), [])
 
 
 class IconTests(unittest.TestCase):

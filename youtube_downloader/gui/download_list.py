@@ -208,6 +208,7 @@ class DownloadList(QWidget):
         self._downloads = downloads
         self._filter = "all"
         self._shown = PAGE
+        self._beside_card = False
         self._colours: Colours | None = None
         self.cards: dict[str, JobCard] = {}
         layout = QVBoxLayout(self)
@@ -267,9 +268,20 @@ class DownloadList(QWidget):
             if self._column.indexOf(card) != position:
                 self._column.insertWidget(position, card)
         self.older.setVisible(len(wanted) > len(shown))
-        self.empty.setVisible(not wanted)
         self.empty.setText("Paste a link above to save your first video." if not self._downloads.jobs else "Nothing here.")
         self.clear.setVisible(any(job.state in {COMPLETE, CANCELLED} for job in shown))
+        self._sync_empty()
+
+    def _sync_empty(self) -> None:
+        """An empty list has nothing to add while a link's card is open."""
+
+        quiet = self._beside_card and self._filter == "all" and not self._downloads.jobs
+        self.heading.setVisible(not quiet)
+        self.empty.setVisible(not self.cards and not quiet)
+
+    def set_beside_card(self, beside: bool) -> None:
+        self._beside_card = beside
+        self._sync_empty()
 
     def _on_changed(self, job: Job) -> None:
         card = self.cards.get(job.record.id)

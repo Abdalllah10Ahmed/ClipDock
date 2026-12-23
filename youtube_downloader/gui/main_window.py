@@ -28,7 +28,9 @@ from .upkeep import Upkeep
 from .widgets import Button, Notice, apply_colours, label
 
 APP_NAME = "ClipDock"
-SIDEBAR_WIDTH = 208
+SIDEBAR_WIDTH, NARROW_SIDEBAR = 208, 64
+# Below this width the sidebar shows only its icons.
+NARROW = 1000
 PAGE_WIDTH = 860
 
 
@@ -48,6 +50,7 @@ class MainWindow(frame.FramedWindow):
         self.list = DownloadList(self.downloads)
         self.settings_page = SettingsPage(self.preferences, self.upkeep)
         self._leaving = False
+        self._narrow = False
         self._build()
         self._connect()
         self._restore_place()
@@ -64,13 +67,14 @@ class MainWindow(frame.FramedWindow):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        side = QWidget()
+        side = self.side = QWidget()
         side.setFixedWidth(SIDEBAR_WIDTH)
         column = QVBoxLayout(side)
         column.setContentsMargins(M, L, M, L)
         column.setSpacing(2)
-        name = label(APP_NAME, "title")
+        name = self._name = label(APP_NAME, "title")
         name.setContentsMargins(M, 0, 0, L)
+        name.setFixedHeight(46)
         name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         column.addWidget(name)
         group = QButtonGroup(self)
@@ -125,8 +129,19 @@ class MainWindow(frame.FramedWindow):
         area.viewport().setAutoFillBackground(False)
         return area
 
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        narrow = self.width() < NARROW
+        if narrow != self._narrow:
+            self._narrow = narrow
+            self.side.setFixedWidth(NARROW_SIDEBAR if narrow else SIDEBAR_WIDTH)
+            self._name.setText("" if narrow else APP_NAME)
+            self.composer.set_compact(narrow)
+            self._count()
+
     def _connect(self) -> None:
         self.composer.ready.connect(self._start)
+        self.composer.state_changed.connect(lambda state: self.list.set_beside_card(state != "hint"))
         self.composer.fix.connect(lambda action: self._repair(action, self.composer.read_again))
         self.list.asked.connect(self._on_asked)
         self.downloads.counts_changed.connect(self._count)
@@ -165,13 +180,17 @@ class MainWindow(frame.FramedWindow):
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         sheet = QPainterPath()
-        sheet.addRoundedRect(QRectF(SIDEBAR_WIDTH + 0.5, self.title_inset + 0.5, self.width() + 20, self.height() + 20), 12, 12)
+        sheet.addRoundedRect(QRectF(self.side.width() + 0.5, self.title_inset + 0.5, self.width() + 20, self.height() + 20), 12, 12)
         painter.fillPath(sheet, colour(self.theme.colours.panel))
         painter.setPen(QPen(colour(self.theme.colours.line), 1))
         painter.drawPath(sheet)
         self.paint_buttons(painter)
 
     def go(self, page: str) -> None:
+        # Hiding the field it is in would pass the focus to some button.
+        focused = QApplication.focusWidget()
+        if focused is not None:
+            focused.clearFocus()
         self.nav[page].setChecked(True)
         if page == "settings":
             self.settings_page.refresh()
@@ -256,10 +275,13 @@ class MainWindow(frame.FramedWindow):
     _pictures_asked: set[str] = set()
 
     def _count(self) -> None:
-        for key in ("active", "failed"):
-            title, states = FILTERS[key]
-            count = len(self.downloads.in_state(*states))
-            self.nav[key].setText(f"{title}  {count}" if count else title)
+        for key, button in self.nav.items():
+            text = "Settings" if key == "settings" else FILTERS[key][0]
+            count = len(self.downloads.in_state(*FILTERS[key][1])) if key in {"active", "failed"} else 0
+            text = f"{text}  {count}" if count else text
+            button.setText("" if self._narrow else text)
+            button.setToolTip(text if self._narrow else "")
+            button.setAccessibleName(text)
 
     def _on_asked(self, verb: str, job_id: str) -> None:
         job = self.downloads.jobs.get(job_id)

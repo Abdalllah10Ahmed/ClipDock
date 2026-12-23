@@ -55,6 +55,7 @@ def media_folder() -> Path:
 class _Handler(http.server.SimpleHTTPRequestHandler):
     # Addresses answered with an error, and how many times: {"/x.mp4": [403, 2]}
     refusals: dict[str, list[int]] = {}
+    refusal_text = "Refused"
     # Addresses answered with another file than their name says.
     instead: dict[str, str] = {}
     delay = 0.0
@@ -74,7 +75,7 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         refusal = self.refusals.get(path)
         if refusal and refusal[1] > 0:
             refusal[1] -= 1
-            self.send_error(refusal[0])
+            self.send_error(refusal[0], explain=self.refusal_text)
             return
         self.served.append(path)
         if self.delay:
@@ -161,7 +162,7 @@ class SiteTestCase(unittest.TestCase):
         for code in ("de", "en", "fr"):
             (source / f"{code}.vtt").write_text(VTT, encoding="utf-8")
         _Handler.refusals, _Handler.instead, _Handler.served, _Handler.delay = {}, {}, [], 0.0
-        _Handler.refuse_ffmpeg = _Handler.browsers_only = False
+        _Handler.refuse_ffmpeg, _Handler.browsers_only, _Handler.refusal_text = False, False, "Refused"
         self.site = _Handler
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: _Handler(*args, directory=str(source)))
         threading.Thread(target=server.serve_forever, daemon=True).start()
