@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import math
 from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
@@ -151,6 +152,8 @@ WINDOW_GEOMETRY_SETTING_KEY = "window_geometry"
 # the first download would fail instead of falling back to the default.
 DESTINATION_SETTING_KEY = "destination_folder"
 
+
+
 # How long after the window appears before the automatic check runs.  Long
 # enough that startup is genuinely over and the person has had the window for
 # a moment; short enough that a notice still arrives while they are looking at
@@ -164,6 +167,10 @@ _LOGGER = logging.getLogger(__name__)
 # WM_NCHITTEST and the hit-test codes it expects back.  Qt does not export
 # these, and answering it wrong is how a frameless window ends up unresizable.
 _WM_NCHITTEST = 0x0084
+_WM_NCCALCSIZE = 0x0083
+_WS_THICKFRAME = 0x00040000
+_HTCLIENT = 1
+_HTCAPTION = 2
 _HT_LEFT = 10
 _HT_RIGHT = 11
 _HT_TOP = 12
@@ -172,6 +179,15 @@ _HT_TOPRIGHT = 14
 _HT_BOTTOM = 15
 _HT_BOTTOMLEFT = 16
 _HT_BOTTOMRIGHT = 17
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
 
 # GetSystemMetrics indices for the frame a native window would have.
 _SM_CXSIZEFRAME = 11
@@ -283,6 +299,10 @@ class MainWindow(QMainWindow):
         # window that was maximized when it closed should come back that way
         # without the window showing itself during construction.
         self._start_maximized = False
+        # True while the fallback edge-close press is held, for the rightmost
+        # physical column at fractional display scaling where Qt dispatches the
+        # click to the window instead of the close button flush against it.
+        self._edge_close_pressed = False
         self._playlist_selection: dict[str, bool] = {}
         self._updating_playlist_rows = False
         # Paths from the most recent successful job, used by Open folder / Play.
@@ -608,12 +628,9 @@ class MainWindow(QMainWindow):
         self.minimize_button.clicked.connect(self.showMinimized)
         self.maximize_button.clicked.connect(self._toggle_maximized)
         self.close_button.clicked.connect(self.close)
-        # The caption and the bar itself are draggable; the buttons are not,
-        # which is why the handler is installed on the bar and the caption
-        # rather than on the whole window.
+        # Drag the window by its title bar; double-click toggles maximize.
         for target in (bar, caption_label):
             target.mousePressEvent = self._title_press  # type: ignore[method-assign]
-            target.mouseMoveEvent = self._title_move  # type: ignore[method-assign]
             target.mouseDoubleClickEvent = self._title_double_click  # type: ignore[method-assign]
         self.title_bar = bar
         return bar
@@ -1179,62 +1196,200 @@ class MainWindow(QMainWindow):
             maximized = self.isMaximized()
             self.maximize_button.setToolTip("Restore" if maximized else "Maximize")
             self.maximize_button.setAccessibleName(self.maximize_button.toolTip())
-            # The glyph has to change too, or the button claims to maximize a
-            # window that is already maximized.
             self.maximize_button.set_glyph(caption.RESTORE if maximized else caption.MAXIMIZE)
+            # Disable rounded corners when maximized/fullscreen so edge/corner
+            # hit targets (especially top-right close) are reachable.
+            self._apply_native_chrome(self._theme_colors(self._theme))
 
-    def nativeEvent(self, event_type: Any, message: Any) -> tuple[bool, int]:
-        """Hand the window edges back to Windows so it stays resizable.
+    def _native_local_point(self, msg: Any) -> QPoint | None:
+        """Convert a WM_NCHITTEST screen point to widget-local logical pixels.
 
-        A frameless window tells the shell it has no border, so without this it
-        cannot be resized at all and no longer snaps.  Answering
-        ``WM_NCHITTEST`` with the edge codes restores both.  Only the outermost
-        few pixels are claimed: the interior stays ``HTCLIENT`` so ordinary
-        widgets, including combo popups, keep receiving their own clicks.
+        ``lParam`` carries physical screen pixels while Qt's widget geometry is
+        in device-independent pixels.  At 125% scaling, mixing the two puts the
+        resize zones and caption controls off by a quarter of the desktop.  Go
+        through Win32's client coordinates and divide by the window DPR.
         """
 
+        try:
+            packed = int(msg.lParam)
+            x = ctypes.c_short(packed & 0xFFFF).value
+            y = ctypes.c_short((packed >> 16) & 0xFFFF).value
+            point = wintypes.POINT(x, y)
+            if not ctypes.windll.user32.ScreenToClient(msg.hWnd, ctypes.byref(point)):
+                return None
+            dpr = float(self.devicePixelRatioF() or 1.0)
+            return QPoint(math.floor(point.x / dpr), math.floor(point.y / dpr))
+        except (AttributeError, OSError, TypeError, ValueError):
+            return None
+
+    def _caption_button_rect(self, button: QWidget) -> Any:
+        return button.rect().translated(button.mapTo(self, QPoint(0, 0)))
+
+    @staticmethod
+    def _resize_hit_code(edges: Qt.Edge) -> int:
+        left = bool(edges & Qt.Edge.LeftEdge)
+        right = bool(edges & Qt.Edge.RightEdge)
+        top = bool(edges & Qt.Edge.TopEdge)
+        bottom = bool(edges & Qt.Edge.BottomEdge)
+        if left and top:
+            return _HT_TOPLEFT
+        if right and top:
+            return _HT_TOPRIGHT
+        if left and bottom:
+            return _HT_BOTTOMLEFT
+        if right and bottom:
+            return _HT_BOTTOMRIGHT
+        if left:
+            return _HT_LEFT
+        if right:
+            return _HT_RIGHT
+        if top:
+            return _HT_TOP
+        return _HT_BOTTOM
+
+    def _caption_controls(self) -> tuple[QWidget, ...]:
+        controls = []
+        for name in ("help_button", "minimize_button", "maximize_button", "close_button"):
+            button = getattr(self, name, None)
+            if button is not None:
+                controls.append(button)
+        return tuple(controls)
+
+    def _native_hit_test(self, event_type: Any, message: Any, msg: Any) -> tuple[bool, int]:
+        local = self._native_local_point(msg)
+        if local is None:
+            return super().nativeEvent(event_type, message)
+
+        if self.isMaximized() or self.isFullScreen():
+            if 0 <= local.y() < TITLE_BAR_HEIGHT:
+                close = getattr(self, "close_button", None)
+                if close is not None and close.isVisible():
+                    close_rect = self._caption_button_rect(close)
+                    # The whole strip from the close button's left edge to the
+                    # screen edge is close-button territory (Fitts' law).
+                    if local.x() >= close_rect.left() and local.y() <= close_rect.bottom():
+                        return super().nativeEvent(event_type, message)
+                for button in self._caption_controls():
+                    if button.isVisible() and self._caption_button_rect(button).contains(local):
+                        return super().nativeEvent(event_type, message)
+                return True, _HTCAPTION
+            return True, _HTCLIENT
+
+        # Normal window: outer border resizes through Windows so every edge and
+        # corner works natively, with the right cursor, at any display scaling.
+        if not (0 <= local.x() < self.width() and 0 <= local.y() < self.height()):
+            return super().nativeEvent(event_type, message)
+        edges = self._resize_edges_at(local)
+        if edges != Qt.Edge(0):
+            return True, self._resize_hit_code(edges)
+        if local.y() < TITLE_BAR_HEIGHT:
+            for button in self._caption_controls():
+                if button.isVisible() and self._caption_button_rect(button).contains(local):
+                    return super().nativeEvent(event_type, message)
+            return True, _HTCAPTION
+        return super().nativeEvent(event_type, message)
+
+    def nativeEvent(self, event_type: Any, message: Any) -> tuple[bool, int]:
+        """Native hit-testing for resize edges, caption dragging, and edge close.
+
+        Normal window mode returns the HT resize codes along every outer edge
+        and corner, HTCAPTION for the draggable title-bar strip, and HTCLIENT
+        for caption buttons and content.  Maximized/fullscreen mode turns off
+        resize hit-testing and makes the close target reach the absolute
+        top-right screen edge.
+        """
         if event_type not in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
             return super().nativeEvent(event_type, message)
         try:
             msg = wintypes.MSG.from_address(int(message))
-        except (TypeError, ValueError):  # pragma: no cover - unexpected payload
-            return super().nativeEvent(event_type, message)
-        if msg.message != _WM_NCHITTEST:
+        except (TypeError, ValueError):
             return super().nativeEvent(event_type, message)
 
-        # lParam carries the cursor position in screen coordinates, packed as
-        # two signed 16-bit values, negative when the cursor is left of or
-        # above the primary screen.
-        packed = int(msg.lParam)
-        x = ctypes.c_short(packed & 0xFFFF).value
-        y = ctypes.c_short((packed >> 16) & 0xFFFF).value
-        point = QPoint(x, y)
-        frame = self.frameGeometry()
-        border = self._resize_border()
-        near_left = abs(point.x() - frame.left()) <= border
-        near_right = abs(point.x() - frame.right()) <= border
-        near_top = abs(point.y() - frame.top()) <= border
-        near_bottom = abs(point.y() - frame.bottom()) <= border
-
-        if near_top and near_left:
-            code = _HT_TOPLEFT
-        elif near_top and near_right:
-            code = _HT_TOPRIGHT
-        elif near_bottom and near_left:
-            code = _HT_BOTTOMLEFT
-        elif near_bottom and near_right:
-            code = _HT_BOTTOMRIGHT
-        elif near_left:
-            code = _HT_LEFT
-        elif near_right:
-            code = _HT_RIGHT
-        elif near_top:
-            code = _HT_TOP
-        elif near_bottom:
-            code = _HT_BOTTOM
-        else:
+        if msg.message == _WM_NCCALCSIZE and msg.wParam and (
+            self.isMaximized() or self.isFullScreen()
+        ):
+            try:
+                monitor = ctypes.windll.user32.MonitorFromWindow(msg.hWnd, 2)  # MONITOR_DEFAULTTONEAREST
+                mi = _MONITORINFO()
+                mi.cbSize = ctypes.sizeof(_MONITORINFO)
+                if ctypes.windll.user32.GetMonitorInfoW(monitor, ctypes.byref(mi)):
+                    params = ctypes.cast(msg.lParam, ctypes.POINTER(ctypes.c_long * 16)).contents
+                    params[0] = mi.rcWork.left
+                    params[1] = mi.rcWork.top
+                    params[2] = mi.rcWork.right
+                    params[3] = mi.rcWork.bottom
+                    return True, 0
+            except Exception:
+                pass
             return super().nativeEvent(event_type, message)
-        return True, code
+
+        if msg.message == _WM_NCHITTEST:
+            return self._native_hit_test(event_type, message, msg)
+        return super().nativeEvent(event_type, message)
+
+    def _resize_edges_at(self, pos: QPoint) -> Qt.Edge:
+        # Leave most of the caption buttons clickable: the grip is narrower
+        # than the buttons' 40px height while still easy to grab on all sides.
+        b = max(6, min(self._resize_border(), 8))
+        r = self.rect()
+        left = pos.x() < b
+        right = pos.x() >= r.width() - b
+        top = pos.y() < b
+        bottom = pos.y() >= r.height() - b
+        edges = Qt.Edge(0)
+        if left:
+            edges |= Qt.Edge.LeftEdge
+        if right:
+            edges |= Qt.Edge.RightEdge
+        if top:
+            edges |= Qt.Edge.TopEdge
+        if bottom:
+            edges |= Qt.Edge.BottomEdge
+        return edges
+
+    def _close_edge_contains(self, global_pos: Any) -> bool:
+        """Whether a maximized/fullscreen point belongs to the close edge zone.
+
+        Qt can route the rightmost physical pixel column to the window rather
+        than to the close button at fractional display scaling.  Treat that
+        column as close-button territory so the extreme screen corner works.
+        """
+        if not (self.isMaximized() or self.isFullScreen()):
+            return False
+        close = getattr(self, "close_button", None)
+        if close is None or not close.isVisible():
+            return False
+        top_left = close.mapToGlobal(QPoint(0, 0))
+        x = float(global_pos.x())
+        y = float(global_pos.y())
+        return (
+            top_left.x() <= x < top_left.x() + close.width()
+            and top_left.y() <= y < top_left.y() + close.height()
+        )
+
+    def mousePressEvent(self, event: Any) -> None:
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self._close_edge_contains(event.globalPosition())
+        ):
+            self._edge_close_pressed = True
+            self.close_button.setDown(True)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: Any) -> None:
+        if self._edge_close_pressed:
+            self._edge_close_pressed = False
+            self.close_button.setDown(False)
+            if (
+                event.button() == Qt.MouseButton.LeftButton
+                and self._close_edge_contains(event.globalPosition())
+            ):
+                self.close_button.click()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def _resize_border(self) -> int:
         """How many pixels at each edge act as a resize grip.
@@ -1255,11 +1410,8 @@ class MainWindow(QMainWindow):
         # A link can be dropped anywhere on the window; the handlers decide
         # what a drop means and never start anything by themselves.
         self.setAcceptDrops(True)
-        # The window draws its own title bar rather than using the native one.
-        # Two see-through themes used to make that mandatory, because a native
-        # title bar is an opaque grey band; they are gone, but the frameless
-        # window they introduced is kept, along with the drag, snap, and resize
-        # behaviour it had to be given to be usable.
+        # Frameless window with custom title bar. Resizing and caption dragging
+        # are handled natively in nativeEvent with DPI-correct hit-testing.
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
         self._drag_offset: QPoint | None = None
 
@@ -1403,9 +1555,36 @@ class MainWindow(QMainWindow):
         self.bitrate_combo = SelectorComboBox()
         for bitrate in (128, 192, 256, 320):
             self.bitrate_combo.addItem(f"{bitrate} kbps", bitrate)
-        self.bitrate_label = QLabel("MP3 bitrate")
-        self.bitrate_combo.setToolTip("Estimated MP3 sizes are calculated from the selected bitrate")
+        self.bitrate_label = QLabel("Audio quality")
+        self.bitrate_combo.setToolTip(
+            "Audio quality/bitrate. Used for MP3 downloads and for selected/merged dubbed audio tracks when applicable."
+        )
         options_form.addRow(self.bitrate_label, self.bitrate_combo)
+
+        self.audio_track_combo = SelectorComboBox()
+        self.audio_track_combo.setAccessibleName("Audio track")
+        self.audio_track_combo.addItem("Default / best audio", "")
+        self.audio_track_combo.setToolTip(
+            "Choose a specific audio track when the media offers multiple languages or dubbed tracks. "
+            "If left on default, ClipDock picks the best available audio."
+        )
+        self.audio_track_label = QLabel("Audio track")
+        options_form.addRow(self.audio_track_label, self.audio_track_combo)
+
+        self.merge_audio_checkbox = QCheckBox("Merge selected audio into video")
+        self.merge_audio_checkbox.setChecked(True)
+        self.merge_audio_checkbox.setToolTip(
+            "When a specific audio track is selected in Video mode, merge that track into the downloaded MP4. "
+            "Uncheck to keep the video's default audio and only use the selected track in Audio mode."
+        )
+        options_form.addRow("", self.merge_audio_checkbox)
+
+        self.keep_original_audio_checkbox = QCheckBox("Keep original audio too")
+        self.keep_original_audio_checkbox.setChecked(True)
+        self.keep_original_audio_checkbox.setToolTip(
+            "When merging a selected/dubbed audio track into a video, also keep the original audio as another audio track."
+        )
+        options_form.addRow("", self.keep_original_audio_checkbox)
 
         # Cover art embedding is a cosmetic feature - some users may prefer
         # smaller files or have players that don't handle ID3 APIC frames well.
@@ -1802,41 +1981,47 @@ class MainWindow(QMainWindow):
     def _apply_native_chrome(self, colors: dict[str, str]) -> None:
         """Tell Windows to round this window's corners and draw its border.
 
-        ``DWMWA_WINDOW_CORNER_PREFERENCE`` and ``DWMWA_BORDER_COLOR`` are the
-        compositor's own rounded-corner and border support.  They are used in
-        preference to a Qt translucency trick because they clip the window
-        rather than making it see-through, so the surface stays fully opaque
-        and text can never end up drawn over the desktop.
-
-        Both attributes arrived in Windows 11.  On anything older the call
-        simply fails and the window keeps its square corners, so the result is
-        not checked: there is nothing to fall back to within this program.
+        Rounded corners are disabled when maximized/fullscreen so the top-right
+        close button can be hit at the screen edge and the window fills the
+        work area cleanly. On Windows builds without these DWM attributes, calls
+        fail harmlessly.
         """
 
         handle = self.windowHandle()
         if handle is None:
-            # No native window yet; showEvent applies the chrome once there is.
             return
         try:
+            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
             hwnd = wintypes.HWND(int(handle.winId()))
+            # Qt's frameless window style drops WS_THICKFRAME.  Windows needs
+            # that style bit to run the native resize loop for the HT edge
+            # codes returned by nativeEvent, even though the window stays a
+            # borderless popup that draws its own frame.
+            style = int(user32.GetWindowLongW(hwnd, -16)) & 0xFFFFFFFF
+            if style and not (style & _WS_THICKFRAME):
+                user32.SetWindowLongW(hwnd, -16, style | _WS_THICKFRAME)
+                user32.SetWindowPos(
+                    hwnd,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020,  # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
+                )
             dwnm = ctypes.windll.dwmapi  # type: ignore[attr-defined]
-            # DWMWA_WINDOW_CORNER_PREFERENCE.  2 is DWMWCP_ROUND, the small
-            # radius Windows 11 uses for ordinary application windows.
-            preference = wintypes.DWORD(2)
+            # DWMWCP_DONOTROUND=1, DWMWCP_ROUND=2
+            rounded = 1 if (self.isMaximized() or self.isFullScreen()) else 2
+            preference = wintypes.DWORD(rounded)
             dwnm.DwmSetWindowAttribute(
                 hwnd, _DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(preference), ctypes.sizeof(preference)
             )
-            # DWMWA_BORDER_COLOR.  COLORREF is 0x00BBGGRR, so the channels are
-            # written from the other end: Windows reads them as B, G, R.
             border = QColor(colors["border"])
-            colour_ref = wintypes.DWORD(
-                border.blue() | (border.green() << 8) | (border.red() << 16)
-            )
+            colour_ref = wintypes.DWORD(border.blue() | (border.green() << 8) | (border.red() << 16))
             dwnm.DwmSetWindowAttribute(
                 hwnd, _DWMWA_BORDER_COLOR, ctypes.byref(colour_ref), ctypes.sizeof(colour_ref)
             )
         except (AttributeError, OSError, TypeError, ValueError):
-            # Not Windows, or a Windows build without the attributes.
             return
 
     def showEvent(self, event: Any) -> None:
@@ -2486,6 +2671,10 @@ class MainWindow(QMainWindow):
         self.stream_preference_combo.currentIndexChanged.connect(self._preference_changed)
         self.quality_combo.currentIndexChanged.connect(self._update_summary)
         self.bitrate_combo.currentIndexChanged.connect(self._update_summary)
+        self.audio_track_combo.currentIndexChanged.connect(self._update_summary)
+        self.audio_track_combo.currentIndexChanged.connect(self._mode_changed)
+        self.merge_audio_checkbox.toggled.connect(self._mode_changed)
+        self.keep_original_audio_checkbox.toggled.connect(self._update_summary)
         self.subtitle_source_combo.currentIndexChanged.connect(self._subtitle_source_changed)
         self.subtitle_format_combo.currentIndexChanged.connect(self._update_summary)
         self.subtitle_language_combo.currentIndexChanged.connect(self._update_summary)
@@ -2565,6 +2754,7 @@ class MainWindow(QMainWindow):
         self.playlist_table.setRowCount(0)
         self.subtitle_language_combo.clear()
         self._refresh_bitrate_labels()
+        self._update_audio_track_size_hint()
         self._update_summary()
         self._update_download_button()
 
@@ -3092,10 +3282,15 @@ class MainWindow(QMainWindow):
                 )
                 self.quality_combo.setItemText(index, label)
 
-    def _manual_subtitle_languages(self) -> tuple[str, ...]:
+    def _available_subtitle_tracks(self) -> tuple[SubtitleTrackInfo, ...]:
         if self.info is None:
             return ()
-        codes = tuple(dict.fromkeys(track.language_code for track in self.info.manual_subtitle_tracks))
+        source = self._selected_subtitle_source()
+        tracks = self.info.automatic_subtitle_tracks if source is SubtitleSource.AUTO else self.info.manual_subtitle_tracks
+        return tuple(tracks)
+
+    def _subtitle_languages_for_source(self) -> tuple[str, ...]:
+        codes = tuple(dict.fromkeys(track.language_code for track in self._available_subtitle_tracks()))
         if len(codes) > MAX_SUBTITLE_LANGUAGES:
             return tuple(sorted(codes)[:MAX_SUBTITLE_LANGUAGES])
         return codes
@@ -3104,20 +3299,22 @@ class MainWindow(QMainWindow):
         """Describe the caption file(s) a subtitles run will write."""
 
         extension = subtitle_format.extension
+        source = self._selected_subtitle_source()
+        source_label = "auto" if source is SubtitleSource.AUTO else "author"
         if self.info is None:
-            return "Captions: fetch details to see which author captions are available"
-        languages = self._manual_subtitle_languages()
+            return f"Captions: fetch details to see which {source_label} captions are available"
+        languages = self._subtitle_languages_for_source()
         if not languages:
-            return "Captions: no author-provided captions are available for this media"
+            return f"Captions: no {source_label}-provided captions are available for this media"
         selected = self.subtitle_language_combo.currentData() if self.subtitle_language_combo.count() else ""
         if selected:
-            return f"Captions: one {extension} file for the selected language"
+            return f"Captions: one {source_label} {extension} file for the selected language"
         count = len(languages)
         noun = "file" if count == 1 else "files"
-        return f"Captions: {count} author {extension} {noun}"
+        return f"Captions: {count} {source_label} {extension} {noun}"
 
     def _selected_subtitle_language(self, mode: DownloadMode) -> str:
-        """The one language to request, or empty to save all available manual captions."""
+        """The one language to request, or empty to save all available captions for the selected source."""
 
         if mode is not DownloadMode.SUBTITLES:
             return ""
@@ -3127,41 +3324,77 @@ class MainWindow(QMainWindow):
     def _subtitle_languages_for_display(self) -> tuple[str, ...]:
         if self.info is None:
             return ()
-        return self._manual_subtitle_languages()
+        return self._subtitle_languages_for_source()
 
     def _populate_subtitle_languages(self) -> None:
-        """Fill the language combo from available manual caption tracks."""
+        """Fill the language combo from available caption tracks for the selected source."""
 
         current = self.subtitle_language_combo.currentData()
         self.subtitle_language_combo.blockSignals(True)
         try:
             self.subtitle_language_combo.clear()
+            source = self._selected_subtitle_source()
+            source_label = "auto captions" if source is SubtitleSource.AUTO else "author captions"
             languages = self._subtitle_languages_for_display()
             if not languages:
-                self.subtitle_language_combo.addItem("No author captions available", "")
-                self.subtitle_language_combo.setToolTip("This media does not advertise author-provided captions.")
+                self.subtitle_language_combo.addItem(f"No {source_label} available", "")
+                self.subtitle_language_combo.setToolTip(f"This media does not advertise {source_label}.")
                 return
-            # Empty data means "all available manual captions" (capped by engine/models rules).
-            self.subtitle_language_combo.addItem(f"All author captions ({len(languages)})", "")
+            # Empty data means "all available captions" (capped by engine/models rules).
+            self.subtitle_language_combo.addItem(f"All {source_label} ({len(languages)})", "")
             names = self._subtitle_language_names(languages)
             for code in languages:
                 self.subtitle_language_combo.addItem(names.get(code, code), code)
             index = self.subtitle_language_combo.findData(current)
             if index >= 0:
                 self.subtitle_language_combo.setCurrentIndex(index)
-            self.subtitle_language_combo.setToolTip("Choose one author-caption language, or save all available author captions.")
+            self.subtitle_language_combo.setToolTip(f"Choose one {source_label[:-1]} language, or save all available {source_label}.")
         finally:
             self.subtitle_language_combo.blockSignals(False)
 
+    def _populate_audio_tracks(self) -> None:
+        current = self.audio_track_combo.currentData()
+        self.audio_track_combo.blockSignals(True)
+        try:
+            self.audio_track_combo.clear()
+            self.audio_track_combo.addItem("Default / best audio", "")
+            tracks = self.info.audio_tracks if self.info is not None else ()
+            duration = self.info.duration if self.info is not None else None
+            for track in tracks:
+                label = track.display_name
+                size = track.estimated_size_bytes(duration)
+                if size and format_size(size) not in label:
+                    label = f"{label} (~{format_size(size)})"
+                self.audio_track_combo.addItem(label, track.format_id)
+            index = self.audio_track_combo.findData(current)
+            if index >= 0:
+                self.audio_track_combo.setCurrentIndex(index)
+            if tracks:
+                self.audio_track_combo.setToolTip(
+                    "Choose a specific audio track when the media offers multiple languages or dubbed tracks. Sizes are estimates when exact metadata is unavailable."
+                )
+            else:
+                self.audio_track_combo.setToolTip(
+                    "No alternate audio tracks were advertised; ClipDock will use the best available audio."
+                )
+        finally:
+            self.audio_track_combo.blockSignals(False)
+
+    def _selected_audio_track_id(self) -> str:
+        value = self.audio_track_combo.currentData()
+        return str(value) if value else ""
+
     def _subtitle_language_names(self, languages: tuple[str, ...]) -> dict[str, str]:
-        """Map a language code to the display name advertised for manual captions."""
+        """Map a language code to the display name advertised for the selected source."""
 
         names: dict[str, str] = {}
         wanted = set(languages)
+        source = self._selected_subtitle_source()
+        automatic = source is SubtitleSource.AUTO
         for track in self.info.subtitle_tracks if self.info is not None else ():
-            if track.language_code not in wanted:
+            if track.automatic is not automatic or track.language_code not in wanted:
                 continue
-            names.setdefault(track.language_code, track.language_name or track.language_code)
+            names.setdefault(track.language_code, track.display_name or track.language_code)
         return names
 
     def _update_queue_summary(self) -> None:
@@ -3190,6 +3423,20 @@ class MainWindow(QMainWindow):
                 f"Queued {len(links)} {noun} link{plural}: each link is read first, "
                 "so a failure does not stop the rest."
             )
+
+    def _update_audio_track_size_hint(self) -> None:
+        if self.info is None:
+            return
+        track_id = self._selected_audio_track_id()
+        if not track_id:
+            return
+        for track in self.info.audio_tracks:
+            if track.format_id != track_id:
+                continue
+            size = track.estimated_size_bytes(self.info.duration)
+            if size:
+                self.status_label.setToolTip(f"Selected audio size: ~{format_size(size)}")
+            return
 
 
     def _update_playlist_summary(self) -> None:
@@ -3282,11 +3529,18 @@ class MainWindow(QMainWindow):
             self.quality_label.setText("Video quality")
         self.quality_label.setVisible(show_quality)
         self.quality_combo.setVisible(show_quality)
+        show_audio_track = (not is_playlist and not is_queue and mode in (DownloadMode.VIDEO, DownloadMode.AUDIO))
+        self.audio_track_label.setVisible(show_audio_track)
+        self.audio_track_combo.setVisible(show_audio_track)
+        show_merge = show_audio_track and mode is DownloadMode.VIDEO
+        self.merge_audio_checkbox.setVisible(show_merge)
+        self.keep_original_audio_checkbox.setVisible(show_merge and self.merge_audio_checkbox.isChecked() and bool(self._selected_audio_track_id()))
+        # Audio quality/bitrate applies to MP3 output. For merged dubbed audio in
+        # video mode, the selected track is muxed as-is; size is shown on the track.
         self.bitrate_label.setVisible(show_bitrate)
         self.bitrate_combo.setVisible(show_bitrate)
-        # Cover art only exists inside an MP3, so the switch rides on the very
-        # condition that reveals the bitrate picker rather than asking the user
-        # to notice that it is irrelevant in video and subtitle modes.
+        self.bitrate_label.setText("MP3 bitrate")
+        # Cover art only exists inside an MP3 output.
         self.embed_cover_checkbox.setVisible(show_bitrate)
         # The stream preference changes which format each link is saved as, so
         # it is shown wherever a video quality can be chosen.
@@ -3320,10 +3574,9 @@ class MainWindow(QMainWindow):
             visible = media is PlaylistMedia.SUBTITLES
         else:
             visible = mode is DownloadMode.SUBTITLES or mode is DownloadMode.QUEUE
-        # Captions are author-provided/manual only; no source selector is shown.
-        self.subtitle_source_label.setVisible(False)
-        self.subtitle_source_combo.setVisible(False)
         for widget in (
+            self.subtitle_source_label,
+            self.subtitle_source_combo,
             self.subtitle_format_label,
             self.subtitle_format_combo,
             self.subtitle_language_label,
@@ -3331,7 +3584,9 @@ class MainWindow(QMainWindow):
         ):
             widget.setVisible(visible)
         if visible and not is_playlist:
-            self.subtitle_language_combo.setVisible(mode is DownloadMode.SUBTITLES)
+            show_language = mode is DownloadMode.SUBTITLES
+            self.subtitle_language_label.setVisible(show_language)
+            self.subtitle_language_combo.setVisible(show_language)
 
     def _playlist_media_changed(self, _index: int = -1) -> None:
         self._mode_changed()
@@ -3384,6 +3639,7 @@ class MainWindow(QMainWindow):
         source = self._selected_subtitle_source()
         self.subtitle_source_combo.setToolTip(source.help_text)
         self._populate_subtitle_languages()
+        self._populate_audio_tracks()
         self._update_summary()
         self._update_download_button()
 
@@ -3421,7 +3677,9 @@ class MainWindow(QMainWindow):
             elif mode is DownloadMode.THUMBNAIL:
                 valid = bool(self.info.thumbnail_url)
             elif mode is DownloadMode.SUBTITLES:
-                valid = self.info.subtitles_available
+                source = self._selected_subtitle_source()
+                tracks = self.info.automatic_subtitle_tracks if source is SubtitleSource.AUTO else self.info.manual_subtitle_tracks
+                valid = bool(tracks)
         self.download_button.setEnabled(valid and not self.controller.is_running)
 
     def _start_download(self) -> None:
@@ -3453,6 +3711,7 @@ class MainWindow(QMainWindow):
                 quality=quality,
                 media=media,
                 audio_bitrate=bitrate if media is PlaylistMedia.AUDIO else None,
+                audio_track_id=self._selected_audio_track_id() if media in (PlaylistMedia.VIDEO, PlaylistMedia.AUDIO) else "",
                 selected_video_ids=selected_ids,
                 preference=self._selected_preference(),
                 subtitle_format=self._selected_subtitle_format(),
@@ -3478,6 +3737,7 @@ class MainWindow(QMainWindow):
                 media=queue_media,
                 quality=quality,
                 audio_bitrate=bitrate_value if queue_media is DownloadMode.AUDIO else None,
+                audio_track_id=self._selected_audio_track_id() if queue_media in (DownloadMode.VIDEO, DownloadMode.AUDIO) else "",
                 preference=self._selected_preference(),
                 subtitle_format=self._selected_subtitle_format(),
                 subtitle_source=self._selected_subtitle_source(),
@@ -3496,6 +3756,9 @@ class MainWindow(QMainWindow):
                 info=self.info,
                 quality=quality,
                 audio_bitrate=bitrate,
+                audio_track_id=self._selected_audio_track_id() if mode in (DownloadMode.VIDEO, DownloadMode.AUDIO) else "",
+                merge_audio_track=self.merge_audio_checkbox.isChecked(),
+                keep_original_audio=self.keep_original_audio_checkbox.isChecked(),
                 preference=self._selected_preference(),
                 subtitle_format=self._selected_subtitle_format(),
                 subtitle_source=self._selected_subtitle_source(),
@@ -3774,6 +4037,7 @@ class MainWindow(QMainWindow):
             self._render_quality_labels()
             self._refresh_bitrate_labels()
             self._populate_subtitle_languages()
+            self._populate_audio_tracks()
             self._update_summary()
             self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(100)
@@ -4314,6 +4578,7 @@ class MainWindow(QMainWindow):
             media=media,
             quality=quality if media is DownloadMode.VIDEO else None,
             audio_bitrate=bitrate if media is DownloadMode.AUDIO else None,
+            audio_track_id=str(stored.get("audio_track_id") or "") if media in (DownloadMode.VIDEO, DownloadMode.AUDIO) else "",
             preference=self._enum_from(StreamPreference, stored.get("preference"), StreamPreference.QUALITY),
             subtitle_format=self._enum_from(SubtitleFormat, stored.get("subtitle_format"), SubtitleFormat.SRT),
             subtitle_source=self._enum_from(SubtitleSource, stored.get("subtitle_source"), SubtitleSource.MANUAL),
@@ -4321,7 +4586,7 @@ class MainWindow(QMainWindow):
         )
 
         def operation(progress: Any, cancel_check: Any) -> Any:
-            return self.engine.download(request, progress=progress, cancel_check=cancel_check)
+            return self.engine.download_queue(request, progress=progress, cancel_check=cancel_check)
 
         self._start_download_job(
             request,
@@ -4383,6 +4648,7 @@ class MainWindow(QMainWindow):
                 quality=quality if playlist_media is PlaylistMedia.VIDEO else None,
                 media=playlist_media,
                 audio_bitrate=bitrate if playlist_media is PlaylistMedia.AUDIO else None,
+                audio_track_id=str(stored.get("audio_track_id") or "") if playlist_media in (PlaylistMedia.VIDEO, PlaylistMedia.AUDIO) else "",
                 selected_video_ids=selected_ids,
                 preference=preference,
                 subtitle_format=subtitle_format,
@@ -4411,6 +4677,9 @@ class MainWindow(QMainWindow):
             info=info,
             quality=quality if mode is DownloadMode.VIDEO else None,
             audio_bitrate=bitrate if mode is DownloadMode.AUDIO else None,
+            audio_track_id=str(stored.get("audio_track_id") or "") if mode in (DownloadMode.VIDEO, DownloadMode.AUDIO) else "",
+            merge_audio_track=bool(stored.get("merge_audio_track", True)),
+            keep_original_audio=bool(stored.get("keep_original_audio", True)),
             preference=preference,
             subtitle_format=subtitle_format,
             subtitle_source=subtitle_source,
@@ -4443,6 +4712,9 @@ class MainWindow(QMainWindow):
             self.subtitle_source_combo,
             legacy_source.value if hasattr(legacy_source, "value") else SubtitleSource.MANUAL.value,
         )
+        self._select_combo_value(self.audio_track_combo, str(stored.get("audio_track_id") or ""))
+        self.merge_audio_checkbox.setChecked(bool(stored.get("merge_audio_track", True)))
+        self.keep_original_audio_checkbox.setChecked(bool(stored.get("keep_original_audio", True)))
         self.embed_cover_checkbox.setChecked(bool(stored.get("embed_cover", True)))
 
     @staticmethod
@@ -4461,8 +4733,12 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _enum_from(enum_type: Any, value: Any, fallback: Any) -> Any:
+        raw = str(value)
+        if enum_type is SubtitleSource:
+            if raw in {"preferred", "all", "automatic"}:
+                return SubtitleSource.MANUAL
         try:
-            return enum_type(str(value))
+            return enum_type(raw)
         except ValueError:
             return fallback
 
@@ -4622,6 +4898,9 @@ class MainWindow(QMainWindow):
             not busy and (is_queue or self.info is not None or self.playlist_info is not None)
         )
         self.bitrate_combo.setEnabled(not busy)
+        self.audio_track_combo.setEnabled(not busy)
+        self.merge_audio_checkbox.setEnabled(not busy)
+        self.keep_original_audio_checkbox.setEnabled(not busy)
         self.embed_cover_checkbox.setEnabled(not busy)
         self.stream_preference_combo.setEnabled(not busy)
         self.subtitle_format_combo.setEnabled(not busy)

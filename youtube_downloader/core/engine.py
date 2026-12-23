@@ -48,6 +48,7 @@ from .models import (
     StreamPreference,
     SubtitleSource,
     SubtitleTrackInfo,
+    AudioTrackInfo,
     VideoCodecFamily,
     VideoInfo,
     VideoQuality,
@@ -925,6 +926,7 @@ class Engine:
             if not audio_available:
                 audio_available = True
         subtitle_tracks = self._build_subtitle_tracks(raw_info)
+        audio_tracks = self._build_audio_tracks(formats)
         return VideoInfo(
             video_id=video_id,
             title=title,
@@ -936,6 +938,7 @@ class Engine:
             normalized_url=normalized_url,
             subtitles_available=bool(subtitle_tracks),
             subtitle_tracks=subtitle_tracks,
+            audio_tracks=audio_tracks,
         )
 
     def _build_info_from_entries(self, raw_info: dict[str, Any], normalized_url: str) -> VideoInfo | None:
@@ -991,45 +994,88 @@ class Engine:
 
     @staticmethod
     def _build_subtitle_tracks(raw_info: dict[str, Any]) -> tuple[SubtitleTrackInfo, ...]:
-        """Collect manual/author-provided caption tracks advertised for this media.
-
-        Auto-generated captions are intentionally ignored.
-        """
+        """Collect caption tracks advertised for this media."""
 
         tracks: list[SubtitleTrackInfo] = []
-        seen: set[str] = set()
-        container = raw_info.get("subtitles")
-        if not isinstance(container, dict):
-            return ()
-        for language_code, entries in container.items():
-            code = str(language_code or "").strip()
-            if not code or not isinstance(entries, list) or not entries or code in seen:
-                continue
-            seen.add(code)
-            name = code
-            for entry in entries:
-                if isinstance(entry, dict) and entry.get("name"):
-                    name = str(entry["name"])
-                    break
-            tracks.append(SubtitleTrackInfo(language_code=code, language_name=name))
+        seen: set[tuple[str, bool]] = set()
+
+        def add_from(container_name: str, *, automatic: bool) -> None:
+            container = raw_info.get(container_name)
+            if not isinstance(container, dict):
+                return
+            for language_code, entries in container.items():
+                code = str(language_code or "").strip()
+                key = (code, automatic)
+                if not code or not isinstance(entries, list) or not entries or key in seen:
+                    continue
+                seen.add(key)
+                name = code
+                for entry in entries:
+                    if isinstance(entry, dict) and entry.get("name"):
+                        name = str(entry["name"])
+                        break
+                tracks.append(SubtitleTrackInfo(language_code=code, language_name=name, automatic=automatic))
+
+        add_from("subtitles", automatic=False)
+        add_from("automatic_captions", automatic=True)
         return tuple(tracks)
 
     @staticmethod
+    def _build_audio_tracks(formats: Any) -> tuple[AudioTrackInfo, ...]:
+        if not isinstance(formats, list):
+            return ()
+        tracks: list[AudioTrackInfo] = []
+        seen: set[str] = set()
+        for fmt in formats:
+            if not isinstance(fmt, dict):
+                continue
+            vcodec = str(fmt.get("vcodec") or "none").lower()
+            acodec = str(fmt.get("acodec") or "none").lower()
+            if vcodec not in {"none", ""} or acodec in {"none", ""}:
+                continue
+            format_id = str(fmt.get("format_id") or "").strip()
+            if not format_id or format_id in seen:
+                continue
+            seen.add(format_id)
+            lang = str(fmt.get("language") or "").strip()
+            note = str(fmt.get("format_note") or "").strip()
+            name = lang
+            if not name and note:
+                name = note
+            tracks.append(
+                AudioTrackInfo(
+                    format_id=format_id,
+                    language_code=lang,
+                    language_name=name or "Default audio",
+                    note=note,
+                    abr=Engine._as_float(fmt.get("abr") or fmt.get("tbr")),
+                    ext=str(fmt.get("ext") or "").strip(),
+                    acodec=acodec,
+                    filesize=Engine._estimate_format_size(fmt, None),
+                )
+            )
+        # Prefer stable ordering: named languages first, then by abr desc.
+        return tuple(sorted(tracks, key=lambda t: (0 if t.language_code else 1, -(t.abr or 0.0), t.format_id)))
+
+    @staticmethod
     def _subtitle_language_options(request: DownloadRequest, info: VideoInfo) -> list[str]:
-        """Decide which manual caption language codes yt-dlp should write."""
+        """Decide which caption language codes yt-dlp should write."""
 
         if request.subtitle_language:
             return [request.subtitle_language]
-        manual = sorted({track.language_code for track in info.manual_subtitle_tracks})
-        return manual[:MAX_SUBTITLE_LANGUAGES]
+        tracks = info.automatic_subtitle_tracks if request.subtitle_source is SubtitleSource.AUTO else info.manual_subtitle_tracks
+        return sorted({track.language_code for track in tracks})[:MAX_SUBTITLE_LANGUAGES]
 
     @staticmethod
     def _subtitle_write_targets(
         request: DownloadRequest, languages: list[str]
     ) -> tuple[bool, bool]:
-        """Only manual/author-provided captions are written."""
+        """Select manual/automatic subtitle containers for the request."""
 
-        _ = (request, languages)
+        if not languages:
+            return False, False
+        if request.subtitle_source is SubtitleSource.AUTO:
+            return False, True
         return True, False
 
     def _folder_snapshot(self, output_dir: Path) -> frozenset[str]:
@@ -1091,8 +1137,9 @@ class Engine:
             raise DownloadFailure("The selected download mode is not supported.", code="mode_invalid")
         languages = self._subtitle_language_options(request, request.info)
         if not languages:
+            source = "auto-generated" if request.subtitle_source is SubtitleSource.AUTO else "author-provided"
             raise DownloadFailure(
-                "No author-provided captions are available for this media.",
+                f"No {source} captions are available for this media.",
                 code="subtitles_missing",
             )
         ffmpeg = self._ffmpeg_path or require_ffmpeg(self._app_root)
@@ -1879,13 +1926,88 @@ class Engine:
             raise StorageError("The selected destination is not a folder.")
         return output_dir
 
-    def _video_format_selector(self, quality: VideoQuality, preference: StreamPreference) -> str:
+    @staticmethod
+    def _audio_format_selector(request: DownloadRequest) -> str:
+        track = str(getattr(request, "audio_track_id", "") or "").strip()
+        if track:
+            return track
+        return "bestaudio[ext=m4a]/bestaudio/best"
+
+    @staticmethod
+    def _audio_merge_selector(request: DownloadRequest) -> str:
+        track = str(getattr(request, "audio_track_id", "") or "").strip()
+        if track:
+            return track
+        return "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio/best"
+
+    @staticmethod
+    def _audio_track_display_name(request: DownloadRequest) -> str:
+        track_id = str(getattr(request, "audio_track_id", "") or "").strip()
+        info = getattr(request, "info", None)
+        tracks = tuple(getattr(info, "audio_tracks", ()) or ()) if info is not None else ()
+        for track in tracks:
+            if str(getattr(track, "format_id", "") or "").strip() == track_id:
+                name = str(getattr(track, "language_name", "") or "").strip()
+                code = str(getattr(track, "language_code", "") or "").strip()
+                if name and code and name.lower() != code.lower():
+                    return name
+                return name or code or "Selected audio"
+        return "Selected audio"
+
+    @classmethod
+    def _audio_merge_metadata_args(cls, request: DownloadRequest) -> list[str]:
+        """Name merged/selected audio streams so players show a real language label."""
+        track_id = str(getattr(request, "audio_track_id", "") or "").strip()
+        if not track_id:
+            return []
+        if not bool(getattr(request, "merge_audio_track", False)):
+            return []
+
+        keep_original = bool(getattr(request, "keep_original_audio", False))
+        # Keep-original multistream: original=a:0, selected=a:1.
+        # Replace-original/single selected: selected is a:0.
+        stream_index = 1 if keep_original else 0
+        name = cls._audio_track_display_name(request).replace("\r", " ").replace("\n", " ").strip()
+        if not name:
+            name = "Selected audio"
+        prefix = f"-metadata:s:a:{stream_index}"
+        args = [prefix, f"title={name}", prefix, f"handler_name={name}"]
+        lang = ""
+        info = getattr(request, "info", None)
+        tracks = tuple(getattr(info, "audio_tracks", ()) or ()) if info is not None else ()
+        for track in tracks:
+            if str(getattr(track, "format_id", "") or "").strip() == track_id:
+                lang = str(getattr(track, "language_code", "") or "").strip()
+                break
+        if lang:
+            args.extend([prefix, f"language={lang}"])
+        return args
+
+    def _video_format_selector(self, quality: VideoQuality, preference: StreamPreference, request: DownloadRequest | None = None) -> str:
         format_id = quality.for_preference(preference)
         fid = str(format_id).lower()
         # Generic progressive formats (e.g. Facebook sd/hd) should be used directly.
         if fid in {"sd", "hd"}:
             return format_id
-        if quality.has_audio:
+        selected_track = str(getattr(request, "audio_track_id", "") or "").strip() if request else ""
+        merge_selected = bool(getattr(request, "merge_audio_track", True)) if request else True
+        keep_original = bool(getattr(request, "keep_original_audio", True)) if request else True
+        if selected_track and merge_selected:
+            selected_audio = self._audio_merge_selector(request)
+            if keep_original:
+                # yt-dlp multistream audio requires separate format groups:
+                # (video+audio1)+(video+audio2). The flat video+audio1+audio2
+                # form can silently drop the extra audio track.
+                return (
+                    f"({format_id}+bestaudio)+({format_id}+{selected_audio})/"
+                    f"{format_id}+bestaudio+{selected_audio}/"
+                    f"{format_id}+{selected_audio}/"
+                    f"{format_id}+bestaudio/{format_id}"
+                )
+            return f"{format_id}+{selected_audio}/{format_id}+bestaudio/{format_id}"
+        if quality.has_audio and not selected_track:
+            return format_id
+        if selected_track and not merge_selected:
             return format_id
         return (
             f"{format_id}+bestaudio[ext=m4a]/"
@@ -2095,15 +2217,35 @@ class Engine:
             request.preference.value,
         )
         options = self._base_options(request.output_dir, relay, ffmpeg=ffmpeg)
-        format_selector = self._video_format_selector(request.quality, request.preference)
+        format_selector = self._video_format_selector(request.quality, request.preference, request)
+        selected_track = str(getattr(request, "audio_track_id", "") or "").strip()
+        merge_selected = bool(getattr(request, "merge_audio_track", True))
+        keep_original = bool(getattr(request, "keep_original_audio", True))
+        multi_audio = bool(selected_track and merge_selected and keep_original)
+        postprocessors = [{"key": "FFmpegVideoConvertor", "preferedformat": "mp4"}]
+        postprocessor_args = {
+            "videoconvertor+ffmpeg": ["-c:v", "libopenh264", "-c:a", "aac"]
+        }
+        if multi_audio:
+            # FFmpegVideoConvertor can drop extra audio streams. For multi-audio
+            # merges, rely on yt-dlp's merger/copy path to preserve all streams.
+            postprocessors = []
+            postprocessor_args = {}
+        merger_args = self._audio_merge_metadata_args(request)
+        if merger_args and merge_selected and selected_track:
+            # Name the selected/dubbed stream so players show language/title
+            # instead of generic "ISO Media..." handler names.
+            postprocessor_args = {**postprocessor_args, "merger": merger_args}
+            convertor_args = postprocessor_args.get("videoconvertor+ffmpeg")
+            if isinstance(convertor_args, list):
+                postprocessor_args["videoconvertor+ffmpeg"] = [*convertor_args, *merger_args]
         options.update(
             {
                 "format": format_selector,
                 "merge_output_format": "mp4",
-                "postprocessors": [{"key": "FFmpegVideoConvertor", "preferedformat": "mp4"}],
-                "postprocessor_args": {
-                    "videoconvertor+ffmpeg": ["-c:v", "libopenh264", "-c:a", "aac"]
-                },
+                "audio_multistreams": multi_audio,
+                "postprocessors": postprocessors,
+                "postprocessor_args": postprocessor_args,
             }
         )
         result = self._download_media(request, options, relay, ".mp4")
@@ -2126,10 +2268,15 @@ class Engine:
         relay.emit("starting", 0.0, "Preparing audio download", force=True)
         self._logger.info("download_started mode=audio bitrate=%d embed_cover=%s", request.audio_bitrate, request.embed_cover)
         options = self._base_options(request.output_dir, relay, ffmpeg=ffmpeg)
+        audio_selector = self._audio_format_selector(request)
+        # For a specific audio track, request the best available format for that
+        # track ID and let FFmpegExtractAudio handle bitrate conversion.
+        if str(getattr(request, "audio_track_id", "") or "").strip():
+            audio_selector = str(request.audio_track_id).strip()
         if request.embed_cover:
             options.update(
                 {
-                    "format": "bestaudio[ext=m4a]/bestaudio/best",
+                    "format": audio_selector,
                     # The cover art has to be on disk before the postprocessor can
                     # put it in the file, and this is what fetches it.  Only asked
                     # for here: the video and playlist paths have no use for a loose
@@ -2150,7 +2297,7 @@ class Engine:
         else:
             options.update(
                 {
-                    "format": "bestaudio[ext=m4a]/bestaudio/best",
+                    "format": audio_selector,
                     "postprocessors": [
                         {
                             "key": "FFmpegExtractAudio",
@@ -2487,6 +2634,7 @@ class Engine:
                 info=video,
                 quality=quality,
                 audio_bitrate=audio_bitrate,
+                audio_track_id="",
                 preference=request.preference,
                 subtitle_format=request.subtitle_format,
                 subtitle_source=request.subtitle_source,
@@ -2688,6 +2836,7 @@ class Engine:
                 info=info,
                 quality=quality,
                 audio_bitrate=request.audio_bitrate,
+                audio_track_id="",
                 preference=request.preference,
                 subtitle_format=request.subtitle_format,
                 subtitle_source=request.subtitle_source,

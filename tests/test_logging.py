@@ -73,6 +73,11 @@ class ClassifiedReasonTests(unittest.TestCase):
         mapped = friendly_error(OSError(errno.ECONNRESET, "socket closed"))
         self.assertEqual(mapped.code, "network_failure")
 
+    def test_extractor_parse_none_type_is_reported_as_extractor_changed(self) -> None:
+        mapped = friendly_error(TypeError("'NoneType' object is not subscriptable"))
+        self.assertEqual(mapped.code, "extractor_changed")
+        self.assertIn("unexpected format", mapped.message.lower())
+
 
 class OperationFailureLogTests(unittest.TestCase):
     def test_a_failed_operation_records_the_closed_set_reason(self) -> None:

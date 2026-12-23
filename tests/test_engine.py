@@ -48,6 +48,7 @@ from youtube_downloader.core.models import (
     SubtitleSource,
     VideoInfo,
     VideoQuality,
+    AudioTrackInfo,
 )
 
 
@@ -934,6 +935,31 @@ class EngineTests(unittest.TestCase):
         self.assertIn("21 MB", info.qualities[0].display_name)
         self.assertEqual(info.thumbnail_url, "https://img.example/large.jpg")
         self.assertTrue(info.audio_available)
+        self.assertEqual([t.format_id for t in info.audio_tracks], ["audio"])
+
+    def test_probe_collects_audio_tracks(self) -> None:
+        FakeYdl.caption_tracks = {}
+        old = FakeYdl.extract_info
+
+        def extract_info(self, url: str, download: bool = False):
+            if not download:
+                return {
+                    "_type": "video",
+                    "id": "dub1",
+                    "title": "Dubbed",
+                    "duration": 10,
+                    "formats": [
+                        {"format_id": "v720", "vcodec": "avc1", "acodec": "none", "height": 720, "fps": 30, "tbr": 1000, "filesize": 1_000_000},
+                        {"format_id": "a-en", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "abr": 128, "language": "en", "format_note": "English"},
+                        {"format_id": "a-es", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "abr": 96, "language": "es", "format_note": "Spanish"},
+                    ],
+                }
+            return old(self, url, download=download)
+
+        with patch.object(FakeYdl, "extract_info", extract_info):
+            info = self.engine.probe("https://youtu.be/dub1")
+        self.assertEqual([(t.format_id, t.language_code) for t in info.audio_tracks], [("a-en", "en"), ("a-es", "es")])
+        self.assertTrue(info.audio_available)
 
     def test_playlist_probe_builds_shared_quality_choices_and_skips_unusable_entries(self) -> None:
         info = self.playlist_engine.probe_playlist("https://www.youtube.com/playlist?list=PL123")
@@ -1117,6 +1143,61 @@ class EngineTests(unittest.TestCase):
             {"videoconvertor+ffmpeg": ["-c:v", "libopenh264", "-c:a", "aac"]},
         )
 
+    def test_video_download_can_use_selected_audio_track(self) -> None:
+        info = self.engine.probe("https://youtu.be/video123")
+        with tempfile.TemporaryDirectory() as directory:
+            self.engine.download_video(
+                DownloadRequest(
+                    url=info.normalized_url,
+                    output_dir=Path(directory),
+                    mode=DownloadMode.VIDEO,
+                    info=info,
+                    quality=info.qualities[0],
+                    audio_track_id="audio-es",
+                )
+            )
+        options = FakeYdl.instances[-1].options
+        # yt-dlp multistream audio requires separate format groups.
+        self.assertIn("(v1080+bestaudio)+(v1080+audio-es)", options["format"])
+        self.assertTrue(options.get("audio_multistreams"))
+        self.assertEqual(options.get("postprocessors"), [])
+
+    def test_video_download_can_merge_selected_audio_without_original(self) -> None:
+        info = self.engine.probe("https://youtu.be/video123")
+        with tempfile.TemporaryDirectory() as directory:
+            self.engine.download_video(
+                DownloadRequest(
+                    url=info.normalized_url,
+                    output_dir=Path(directory),
+                    mode=DownloadMode.VIDEO,
+                    info=info,
+                    quality=info.qualities[0],
+                    audio_track_id="audio-es",
+                    keep_original_audio=False,
+                )
+            )
+        options = FakeYdl.instances[-1].options
+        self.assertIn("v1080+audio-es", options["format"])
+        self.assertNotIn("bestaudio+audio-es", options["format"])
+        self.assertFalse(options.get("audio_multistreams"))
+
+    def test_video_download_can_keep_default_video_audio_when_merge_disabled(self) -> None:
+        info = self.engine.probe("https://youtu.be/video123")
+        with tempfile.TemporaryDirectory() as directory:
+            self.engine.download_video(
+                DownloadRequest(
+                    url=info.normalized_url,
+                    output_dir=Path(directory),
+                    mode=DownloadMode.VIDEO,
+                    info=info,
+                    quality=info.qualities[0],
+                    audio_track_id="audio-es",
+                    merge_audio_track=False,
+                )
+            )
+        options = FakeYdl.instances[-1].options
+        self.assertEqual(options["format"], "v1080")
+
     def test_audio_download_sets_requested_mp3_bitrate(self) -> None:
         info = self.engine.probe("https://youtu.be/video123")
         with tempfile.TemporaryDirectory() as directory:
@@ -1133,6 +1214,22 @@ class EngineTests(unittest.TestCase):
         options = FakeYdl.instances[-1].options
         self.assertEqual(options["postprocessors"][0]["preferredquality"], "192")
         self.assertEqual(options["postprocessors"][0]["preferredcodec"], "mp3")
+
+    def test_audio_download_can_use_selected_audio_track(self) -> None:
+        info = self.engine.probe("https://youtu.be/video123")
+        with tempfile.TemporaryDirectory() as directory:
+            self.engine.download_audio(
+                DownloadRequest(
+                    url=info.normalized_url,
+                    output_dir=Path(directory),
+                    mode=DownloadMode.AUDIO,
+                    info=info,
+                    audio_bitrate=192,
+                    audio_track_id="audio-es",
+                )
+            )
+        options = FakeYdl.instances[-1].options
+        self.assertEqual(options["format"], "audio-es")
 
     def test_audio_download_embeds_the_cover_in_the_mp3(self) -> None:
         # A track with no artwork shows a blank icon in every player, so the
@@ -1531,9 +1628,11 @@ class EngineTests(unittest.TestCase):
             {track.language_code for track in info.manual_subtitle_tracks},
             {"en", "fr"},
         )
-        # Auto-generated captions are ignored by the app.
-        self.assertEqual(info.automatic_subtitle_tracks, ())
-        self.assertEqual({track.language_code for track in info.subtitle_tracks}, {"en", "fr"})
+        self.assertEqual(
+            {track.language_code for track in info.automatic_subtitle_tracks},
+            {"de", "en"},
+        )
+        self.assertEqual({track.language_code for track in info.subtitle_tracks}, {"de", "en", "fr"})
         with tempfile.TemporaryDirectory() as directory:
             result = self.engine.download_subtitles(
                 DownloadRequest(
@@ -1575,14 +1674,14 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(result.subtitle_paths), 1)
         self.assertEqual(result.subtitle_paths[0].suffix, ".vtt")
 
-    def test_subtitle_download_ignores_auto_only_tracks(self) -> None:
+    def test_subtitle_download_can_request_auto_captions(self) -> None:
         FakeYdl.caption_tracks = {
             "subtitles": {"en": [{"name": "English"}]},
             "automatic_captions": {"de": [{"name": "German (auto-generated)"}]},
         }
         info = self.engine.probe("https://youtu.be/video123")
         self.assertEqual({t.language_code for t in info.manual_subtitle_tracks}, {"en"})
-        self.assertEqual(info.automatic_subtitle_tracks, ())
+        self.assertEqual({t.language_code for t in info.automatic_subtitle_tracks}, {"de"})
         with tempfile.TemporaryDirectory() as directory:
             result = self.engine.download_subtitles(
                 DownloadRequest(
@@ -1590,17 +1689,21 @@ class EngineTests(unittest.TestCase):
                     output_dir=Path(directory),
                     mode=DownloadMode.SUBTITLES,
                     info=info,
+                    subtitle_source=SubtitleSource.AUTO,
+                    subtitle_language="de",
                 )
             )
-        self.assertEqual(FakeYdl.instances[-1].options["subtitleslangs"], ["en"])
-        self.assertFalse(FakeYdl.instances[-1].options["writeautomaticsub"])
+        options = FakeYdl.instances[-1].options
+        self.assertEqual(options["subtitleslangs"], ["de"])
+        self.assertFalse(options["writesubtitles"])
+        self.assertTrue(options["writeautomaticsub"])
         self.assertEqual(len(result.subtitle_paths), 1)
 
-    def test_subtitle_download_reports_when_only_auto_captions_exist(self) -> None:
+    def test_subtitle_download_reports_when_only_auto_captions_exist_for_manual_source(self) -> None:
         FakeYdl.caption_tracks = {"automatic_captions": {"es": [{"name": "Spanish (auto-generated)"}]}}
         info = self.engine.probe("https://youtu.be/video123")
         self.assertEqual(info.manual_subtitle_tracks, ())
-        self.assertFalse(info.subtitles_available)
+        self.assertTrue(info.subtitles_available)
         with tempfile.TemporaryDirectory() as directory, self.assertRaises(DownloadFailure) as context:
             self.engine.download_subtitles(
                 DownloadRequest(
@@ -1608,6 +1711,7 @@ class EngineTests(unittest.TestCase):
                     output_dir=Path(directory),
                     mode=DownloadMode.SUBTITLES,
                     info=info,
+                    subtitle_source=SubtitleSource.MANUAL,
                 )
             )
         self.assertEqual(context.exception.code, "subtitles_missing")

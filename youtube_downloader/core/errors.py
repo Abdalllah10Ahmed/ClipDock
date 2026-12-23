@@ -20,8 +20,8 @@ class CancelledError(AppError):
 
 
 class DependencyError(AppError):
-    def __init__(self, message: str) -> None:
-        super().__init__(message, code="missing_dependency")
+    def __init__(self, message: str, *, code: str = "missing_dependency") -> None:
+        super().__init__(message, code=code)
 
 
 class ExtractionError(AppError):
@@ -157,7 +157,10 @@ def friendly_error(error: BaseException) -> AppError:
     if "sign in to confirm" in text or ("bot" in text and "confirm" in text) or "login required" in text or "sign in required" in text:
         return DownloadFailure("The site asked for additional verification. This version does not use accounts or bypass that check.", code="verification_required")
     if "cookie" in text or "cookies" in text:
-        return DependencyError("This site requires cookies or sign-in for this media. This version does not store or use account cookies.", code="cookies_required")
+        return DependencyError(
+            "This site requires cookies or sign-in for this media. ClipDock cannot use browser login/cookies in this version.",
+            code="cookies_required",
+        )
     if "requested format is not available" in text or "no video formats" in text or "no formats" in text:
         return DownloadFailure("The selected quality is no longer available. Fetch the video details again and choose another option.", code="format_changed")
     if "http error 403" in text or "403: forbidden" in text:
@@ -179,6 +182,31 @@ def friendly_error(error: BaseException) -> AppError:
         return ExtractionError(
             "This link is not supported by the current extractor. Check the URL or try a different link.",
             code="unsupported_url",
+        )
+    if "json object must be str, bytes or bytearray" in text or "the json object must be str" in text:
+        return ExtractionError(
+            "The site returned data in an unexpected format. The site or extractor may have changed; try again or update yt-dlp.",
+            code="extractor_changed",
+        )
+    if "compat_htmlparseerror" in error.__class__.__name__.lower() or "opening play-av tag not found" in text:
+        return ExtractionError(
+            "The site page could not be parsed. The site or extractor may have changed; try again or update yt-dlp.",
+            code="extractor_changed",
+        )
+    if isinstance(error, (TypeError, AttributeError, KeyError, IndexError)) and any(
+        token in text
+        for token in (
+            "'nonetype' object is not subscriptable",
+            "'nonetype' object has no attribute",
+            "'nonetype' object is not iterable",
+            "'nonetype' object is not callable",
+            "argument of type 'nonetype'",
+            "object of type 'nonetype' has no len()",
+        )
+    ):
+        return ExtractionError(
+            "The site returned data in an unexpected format. The site or extractor may have changed; try again or update yt-dlp.",
+            code="extractor_changed",
         )
     # The rate limit is deliberately absent here: it is classified above, so a
     # 429 can no longer be reported as a broken connection.

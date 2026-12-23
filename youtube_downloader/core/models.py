@@ -56,17 +56,22 @@ class SubtitleSource(str, Enum):
     """Which caption tracks to save."""
 
     MANUAL = "manual"
+    AUTO = "auto"
 
     @property
     def label(self) -> str:
+        if self is SubtitleSource.AUTO:
+            return "Auto captions"
         return "Author captions"
 
     @property
     def help_text(self) -> str:
-        return (
-            "Saves only author-provided/manual caption tracks when the site makes them "
-            "available. Auto-generated captions are not included."
-        )
+        if self is SubtitleSource.AUTO:
+            return (
+                "Saves auto-generated captions when the site provides them. "
+                "They can be less accurate than author captions."
+            )
+        return "Saves author-provided/manual caption tracks when available."
 
 
 class PlaylistMedia(str, Enum):
@@ -102,35 +107,91 @@ class PlaylistMedia(str, Enum):
 
 
 class SubtitleTrackInfo:
-    """One manual/author-provided caption track advertised for a video."""
+    """One caption track advertised for a video."""
 
-    __slots__ = ("language_code", "language_name")
+    __slots__ = ("language_code", "language_name", "automatic")
 
     def __init__(self, language_code: str, language_name: str, automatic: bool = False) -> None:
         self.language_code = language_code
         self.language_name = language_name
-        # `automatic` is accepted for compatibility but ignored; auto captions
-        # are not part of the product.
-        _ = automatic
+        self.automatic = bool(automatic)
+
+    @property
+    def display_name(self) -> str:
+        suffix = " (auto)" if self.automatic else ""
+        return f"{self.language_name} [{self.language_code}]{suffix}"
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
-        return f"SubtitleTrackInfo({self.language_code!r}, {self.language_name!r})"
+        return f"SubtitleTrackInfo({self.language_code!r}, {self.language_name!r}, automatic={self.automatic!r})"
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, SubtitleTrackInfo):
             return NotImplemented
-        return self.language_code == other.language_code and self.language_name == other.language_name
+        return (
+            self.language_code == other.language_code
+            and self.language_name == other.language_name
+            and self.automatic == other.automatic
+        )
 
     def __hash__(self) -> int:
-        return hash((self.language_code, self.language_name))
+        return hash((self.language_code, self.language_name, self.automatic))
 
-    @property
-    def automatic(self) -> bool:
-        return False
+
+class AudioTrackInfo:
+    """One audio-only track advertised for a video."""
+
+    __slots__ = ("format_id", "language_code", "language_name", "note", "abr", "ext", "acodec", "filesize")
+
+    def __init__(
+        self,
+        format_id: str,
+        language_code: str = "",
+        language_name: str = "",
+        note: str = "",
+        abr: float | None = None,
+        ext: str = "",
+        acodec: str = "",
+        filesize: int | None = None,
+    ) -> None:
+        self.format_id = str(format_id)
+        self.language_code = str(language_code or "")
+        self.language_name = str(language_name or "")
+        self.note = str(note or "")
+        self.abr = float(abr) if abr is not None else None
+        self.ext = str(ext or "")
+        self.acodec = str(acodec or "")
+        self.filesize = int(filesize) if filesize is not None and filesize > 0 else None
+
+    def estimated_size_bytes(self, duration: float | None = None) -> int | None:
+        if self.filesize:
+            return self.filesize
+        return estimate_audio_size_bytes(duration, int(round(self.abr)) if self.abr else None)
 
     @property
     def display_name(self) -> str:
-        return f"{self.language_name} [{self.language_code}]"
+        name = self.language_name or self.language_code or "Default audio"
+        details: list[str] = []
+        if self.note and self.note.lower() not in {name.lower(), self.language_code.lower()}:
+            details.append(self.note)
+        if self.abr:
+            details.append(f"{int(round(self.abr))}kbps")
+        if self.ext:
+            details.append(self.ext)
+        size = self.estimated_size_bytes()
+        if size:
+            details.append(f"~{format_size(size)}")
+        return f"{name} ({', '.join(details)})" if details else name
+
+    def __repr__(self) -> str:  # pragma: no cover
+        return f"AudioTrackInfo({self.format_id!r}, {self.language_code!r})"
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, AudioTrackInfo):
+            return NotImplemented
+        return self.format_id == other.format_id
+
+    def __hash__(self) -> int:
+        return hash(self.format_id)
 
 
 def estimate_audio_size_bytes(duration: float | None, bitrate: int | None) -> int | None:
@@ -384,14 +445,15 @@ class VideoInfo:
     unavailable_reason: str = ""
     subtitles_available: bool = False
     subtitle_tracks: tuple[SubtitleTrackInfo, ...] = ()
+    audio_tracks: tuple[AudioTrackInfo, ...] = ()
 
     @property
     def manual_subtitle_tracks(self) -> tuple[SubtitleTrackInfo, ...]:
-        return tuple(self.subtitle_tracks)
+        return tuple(track for track in self.subtitle_tracks if not track.automatic)
 
     @property
     def automatic_subtitle_tracks(self) -> tuple[SubtitleTrackInfo, ...]:
-        return ()
+        return tuple(track for track in self.subtitle_tracks if track.automatic)
 
 
 @dataclass(frozen=True)
@@ -428,6 +490,9 @@ class DownloadRequest:
     info: VideoInfo
     quality: VideoQuality | None = None
     audio_bitrate: int | None = None
+    audio_track_id: str = ""
+    merge_audio_track: bool = True
+    keep_original_audio: bool = True
     preference: StreamPreference = StreamPreference.QUALITY
     subtitle_format: SubtitleFormat = SubtitleFormat.SRT
     subtitle_source: SubtitleSource = SubtitleSource.MANUAL
@@ -450,6 +515,7 @@ class PlaylistDownloadRequest:
     quality: PlaylistQuality | None = None
     media: PlaylistMedia = PlaylistMedia.VIDEO
     audio_bitrate: int | None = None
+    audio_track_id: str = ""
     selected_video_ids: tuple[str, ...] | None = None
     preference: StreamPreference = StreamPreference.QUALITY
     subtitle_format: SubtitleFormat = SubtitleFormat.SRT
@@ -482,6 +548,7 @@ class QueueDownloadRequest:
     media: DownloadMode = DownloadMode.VIDEO
     quality: PlaylistQuality | None = None
     audio_bitrate: int | None = None
+    audio_track_id: str = ""
     preference: StreamPreference = StreamPreference.QUALITY
     subtitle_format: SubtitleFormat = SubtitleFormat.SRT
     subtitle_source: SubtitleSource = SubtitleSource.MANUAL

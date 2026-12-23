@@ -23,9 +23,9 @@ from youtube_downloader.core.dependencies import (
     FFMPEG_VERSION,
 )
 
-YTDLP_VERSION = "2026.08.19"
+YTDLP_VERSION = "2026.10.26"
 YTDLP_URL = f"https://github.com/yt-dlp/yt-dlp/releases/download/{YTDLP_VERSION}/yt-dlp.exe"
-YTDLP_SHA256 = "66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a"
+YTDLP_SHA256 = "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d"
 
 # A dict rather than the single shared string, because this tool also pins
 # ffprobe.exe.  The application never invokes ffprobe and remove_ffprobe deletes

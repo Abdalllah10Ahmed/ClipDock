@@ -5,7 +5,7 @@
 - **Target:** Windows 10/11 x64.
 - **Runtime:** CPython 3.10–3.14; development interpreter currently CPython 3.14.7.
 - **GUI:** PySide6 `6.11.2` (Qt 6, LGPL distribution route; license notices must ship with packaged builds).
-- **Extraction:** yt-dlp `2026.8.19` (PyPI wheel; Unlicense for the Python package).
+- **Extraction:** yt-dlp `2026.10.26` (PyPI wheel; Unlicense for the Python package).
 - **Media processing:** FFmpeg `9.0.2` Windows x64 LGPL build, supplied under `vendor/ffmpeg/`; the application never shells out for metadata and invokes yt-dlp's post-processors for merge/remux/transcode.
 - **Packaging inputs:** pinned `requirements.txt`; `tools/fetch_dependencies.py` downloads the pinned yt-dlp executable and FFmpeg archive with SHA-256 verification. No new runtime dependency is permitted without approval.
 - **Executable packaging:** PyInstaller is a **build-time-only** tool installed on demand by `scripts/build_exe.ps1`; it is intentionally excluded from `requirements.txt` so the approved runtime dependency set stays PySide6 + yt-dlp.

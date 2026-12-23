@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import PropertyMock, patch
 
-from PySide6.QtCore import QMimeData, QPoint, Qt, QUrl
-from PySide6.QtGui import QColor, QIcon, QImage, QPalette, QPixmap, QWheelEvent
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl
+from PySide6.QtGui import QColor, QIcon, QImage, QMouseEvent, QPalette, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QScrollArea, QPushButton
 
@@ -41,6 +41,7 @@ from youtube_downloader.core.models import (
     SubtitleFormat,
     SubtitleSource,
     SubtitleTrackInfo,
+    AudioTrackInfo,
     VideoInfo,
     VideoQuality,
     format_size,
@@ -95,6 +96,10 @@ class FakeEngine:
             subtitle_tracks=(
                 SubtitleTrackInfo("en", "English", False),
                 SubtitleTrackInfo("de", "German", False),
+            ),
+            audio_tracks=(
+                AudioTrackInfo("a-en", "en", "English", "Default", 128, "m4a", "mp4a.40.2"),
+                AudioTrackInfo("a-es", "es", "Spanish", "Dubbed", 96, "m4a", "mp4a.40.2"),
             ),
         )
 
@@ -855,6 +860,51 @@ class GuiSmokeTests(unittest.TestCase):
         window.close()
         self.app.processEvents()
 
+    def test_audio_track_controls_are_visible_and_wired(self) -> None:
+        captured = {}
+
+        class AudioTrackEngine(FakeEngine):
+            def download(self, request, *, progress=None, cancel_check=None):
+                captured["request"] = request
+                return super().download(request, progress=progress, cancel_check=cancel_check)
+
+        window = MainWindow(AudioTrackEngine())
+        window.show()
+        self.app.processEvents()
+        try:
+            window.mode_combo.setCurrentIndex(window.mode_combo.findData(DownloadMode.VIDEO.value))
+            window.url_edit.setText("https://youtu.be/id")
+            window._fetch_details()
+            self._wait_for_job(window)
+
+            self.assertTrue(window.audio_track_combo.isVisibleTo(window))
+            self.assertTrue(window.merge_audio_checkbox.isVisibleTo(window))
+            labels = [window.audio_track_combo.itemText(i) for i in range(window.audio_track_combo.count())]
+            self.assertIn("Default / best audio", labels[0])
+            self.assertTrue(any("Spanish" in label for label in labels))
+
+            idx = window.audio_track_combo.findData("a-es")
+            self.assertGreaterEqual(idx, 0)
+            window.audio_track_combo.setCurrentIndex(idx)
+            window._mode_changed()
+            self.app.processEvents()
+            self.assertTrue(window.merge_audio_checkbox.isVisibleTo(window))
+            self.assertTrue(window.merge_audio_checkbox.isChecked())
+            self.assertEqual(window._selected_audio_track_id(), "a-es")
+            window.keep_original_audio_checkbox.setChecked(False)
+            self.assertFalse(window.keep_original_audio_checkbox.isChecked())
+            with tempfile.TemporaryDirectory() as directory:
+                window.destination_edit.setText(directory)
+                window._start_download()
+                self._wait_for_job(window)
+            req = captured["request"]
+            self.assertEqual(req.audio_track_id, "a-es")
+            self.assertTrue(req.merge_audio_track)
+            self.assertFalse(req.keep_original_audio)
+        finally:
+            window.close()
+            self.app.processEvents()
+
     def test_stream_preference_recosts_every_quality_in_the_list(self) -> None:
         window = MainWindow(FakeEngine())
         window.mode_combo.setCurrentIndex(window.mode_combo.findData(DownloadMode.VIDEO.value))
@@ -1412,6 +1462,97 @@ class GuiSmokeTests(unittest.TestCase):
                     window.width() - width,
                 ],
             )
+        finally:
+            window.close()
+            self.app.processEvents()
+
+    def test_every_window_edge_and_corner_is_a_resize_zone(self) -> None:
+        # The frameless window relies on native hit-testing for resizing, so
+        # every outer edge and all four corners must map to a Windows HT code
+        # while the interior and caption buttons stay client territory.
+        window = MainWindow(FakeEngine())
+        window.resize(880, 620)
+        window.show()
+        self.app.processEvents()
+        try:
+            w, h = window.width(), window.height()
+            cases = (
+                (QPoint(1, h // 2), main_window._HT_LEFT),
+                (QPoint(w - 2, h // 2), main_window._HT_RIGHT),
+                (QPoint(w // 2, 1), main_window._HT_TOP),
+                (QPoint(w // 2, h - 2), main_window._HT_BOTTOM),
+                (QPoint(1, 1), main_window._HT_TOPLEFT),
+                (QPoint(w - 2, 1), main_window._HT_TOPRIGHT),
+                (QPoint(1, h - 2), main_window._HT_BOTTOMLEFT),
+                (QPoint(w - 2, h - 2), main_window._HT_BOTTOMRIGHT),
+            )
+            for point, expected in cases:
+                with self.subTest(point=point.toTuple()):
+                    edges = window._resize_edges_at(point)
+                    self.assertNotEqual(edges, Qt.Edge(0))
+                    self.assertEqual(window._resize_hit_code(edges), expected)
+            for point in (
+                QPoint(w // 2, h // 2),
+                QPoint(window.close_button.mapTo(window, QPoint(23, 20))),
+                QPoint(window.minimize_button.mapTo(window, QPoint(23, 20))),
+            ):
+                with self.subTest(interior=point.toTuple()):
+                    self.assertEqual(window._resize_edges_at(point), Qt.Edge(0))
+        finally:
+            window.close()
+            self.app.processEvents()
+
+    def test_maximized_close_target_reaches_the_absolute_top_right_edge(self) -> None:
+        # At fractional display scaling Qt can route the rightmost physical
+        # pixel column to the window instead of the close button, so the
+        # maximized close zone must include the fractional corner and the
+        # window must complete the click through the close button.
+        window = MainWindow(FakeEngine())
+        window.show()
+        self.app.processEvents()
+        try:
+            close = window.close_button
+            width, height = close.width(), close.height()
+            with patch.object(window, "isMaximized", return_value=False), patch.object(
+                window, "isFullScreen", return_value=False
+            ):
+                self.assertFalse(
+                    window._close_edge_contains(
+                        close.mapToGlobal(QPoint(width - 1, 0))
+                    )
+                )
+            with patch.object(window, "isMaximized", return_value=True), patch.object(
+                window, "isFullScreen", return_value=False
+            ):
+                top_left = close.mapToGlobal(QPoint(0, 0))
+                # 1535.2 at 125% scaling: inside the close button's last
+                # physical column and flush against the window's right edge.
+                edge = QPointF(top_left.x() + width - 0.2, top_left.y() + 0.2)
+                self.assertTrue(window._close_edge_contains(edge))
+                clicked: list[bool] = []
+                close.clicked.disconnect(window.close)
+                close.clicked.connect(lambda: clicked.append(True))
+                press = QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(width - 1, 0),
+                    edge,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+                release = QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    QPointF(width - 1, 0),
+                    edge,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+                QApplication.sendEvent(window, press)
+                self.assertTrue(window._edge_close_pressed)
+                QApplication.sendEvent(window, release)
+                self.assertFalse(window._edge_close_pressed)
+                self.assertEqual(clicked, [True])
         finally:
             window.close()
             self.app.processEvents()
@@ -2546,8 +2687,8 @@ class GuiSmokeTests(unittest.TestCase):
         self.app.processEvents()
         try:
             combos = window._selector_combos()
-            # All ten drop-downs in the window, so none can be missed.
-            self.assertEqual(len(combos), 10)
+            # All eleven drop-downs in the window, so none can be missed.
+            self.assertEqual(len(combos), 11)
             for combo in combos:
                 self.assertIsInstance(combo, SelectorComboBox)
             window._apply_theme("gruvbox")
