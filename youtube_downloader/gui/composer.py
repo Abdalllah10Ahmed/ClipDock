@@ -16,7 +16,7 @@ from ..core.formats import nearest_quality
 from ..core.links import find_links, guess
 from ..core.models import (
     AUDIO_BITRATES, COMMON_HEIGHTS, AnyRequest, DownloadMode, DownloadRequest, LinkDownloadRequest, PlaylistDownloadRequest, PlaylistInfo, PlaylistMedia,
-    PlaylistQuality, StreamPreference, SubtitleFormat, SubtitleSource, Trim, VideoInfo, estimate_audio_size_bytes, format_duration, format_size, parse_timestamp,
+    PlaylistQuality, StreamPreference, SubtitleFormat, SubtitleSource, Trim, VideoInfo, VideoQuality, estimate_audio_size_bytes, format_duration, format_size, parse_timestamp,
 )
 from . import pictures
 from .style import L, M, S
@@ -53,6 +53,8 @@ class Composer(QWidget, Themed):
         self._engine = engine
         self._preferences = preferences
         self._task: Task | None = None
+        # The closer look that brings the sizes.
+        self._sizing: Task | None = None
         self._url = ""
         self.info: VideoInfo | PlaylistInfo | None = None
         self.picture_image: QImage | None = None
@@ -391,13 +393,20 @@ class Composer(QWidget, Themed):
             self.read(address)
 
     def _cancel_reading(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-            self._task = None
+        for task in (self._task, self._sizing):
+            if task is not None:
+                task.cancel()
+        self._task = self._sizing = None
 
     @property
     def is_reading(self) -> bool:
         return self._task is not None
+
+    @property
+    def is_busy(self) -> bool:
+        """Whether the download engine is still at work for this card."""
+
+        return self._task is not None or self._sizing is not None
 
     def _clear_link(self) -> None:
         self.link.clear()
@@ -454,7 +463,8 @@ class Composer(QWidget, Themed):
             self._show("list")
             return
         self._show_mode(self._mode_for(info))
-        self.meta.setText(" \u00b7 ".join(part for part in (info.site, info.uploader, "Live now" if info.is_live else "") if part))
+        self._ask_for_sizes(info)
+        self._describe_item()
         self.picture.set_badge("" if info.is_live else format_duration(info.duration))
         self._fill_tracks(info)
         for edit in (self.clip_start, self.clip_end):
@@ -463,6 +473,34 @@ class Composer(QWidget, Themed):
         self.clip_end.setPlaceholderText(format_duration(info.duration) or "end")
         self._fill_quality()
         self._show("item")
+
+    def _describe_item(self) -> None:
+        info = self.info
+        if isinstance(info, VideoInfo):
+            self.meta.setText(" \u00b7 ".join(part for part in (info.site, info.uploader, "Live now" if info.is_live else "", "getting the sizes" if self._sizing else "") if part))
+
+    def _ask_for_sizes(self, info: VideoInfo) -> None:
+        """The card is shown at once; what takes longer to find out follows."""
+
+        if not self._engine.lacks_sizes(info):
+            return
+        task = Task(lambda progress, cancelled: self._engine.complete(info, cancel_check=cancelled))
+        task.done.connect(lambda better: task is self._sizing and self._on_sizes(better))
+        task.failed.connect(lambda _error: task is self._sizing and self._on_sizes(info))
+        self._sizing = task
+        task.start()
+
+    def _on_sizes(self, info: VideoInfo) -> None:
+        """Put the sizes in without touching what was chosen in the meantime."""
+
+        self._sizing = None
+        quality, language = self.quality.value, next((track.language_code for track in getattr(self.info, "audio_tracks", ()) if track.format_id == self.track.value), "")
+        self.info = info
+        self._describe_item()
+        self._fill_tracks(info, language)
+        self._sync_modes()
+        if self._state == "item":
+            self._fill_quality(quality)
 
     def _on_picture(self, picture: QImage) -> None:
         self.picture_image = picture
@@ -526,7 +564,9 @@ class Composer(QWidget, Themed):
 
     # ---------------------------------------------------------------- choices
 
-    def _fill_quality(self) -> None:
+    def _fill_quality(self, chosen: Any = None) -> None:
+        """List what can be had, with the last choice, or this one, selected."""
+
         kind, info = self._saving(), self.info
         entries: list[tuple[str, Any]] = []
         select: Any = None
@@ -539,6 +579,8 @@ class Composer(QWidget, Themed):
                     parts = [quality.resolution_label, format_size(size) if size else "", "needs an HEVC player" if quality.needs_addon else ""]
                     entries.append((" \u00b7 ".join(part for part in parts if part), quality))
                 select = nearest_quality(info.qualities, PlaylistQuality(remembered))
+                if isinstance(chosen, VideoQuality):
+                    select = next((quality for quality in info.qualities if (quality.height, quality.fps) == (chosen.height, chosen.fps)), select)
             else:
                 entries = _heights()
                 select = PlaylistQuality(remembered)
@@ -556,6 +598,8 @@ class Composer(QWidget, Themed):
                 entries += [(f"{track.display_name}, automatic", (SubtitleSource.AUTO, track.language_code)) for track in automatic]
             else:
                 entries = [("Written by the author", (SubtitleSource.MANUAL, "")), ("English, automatic", (SubtitleSource.AUTO, "en")), ("Arabic, automatic", (SubtitleSource.AUTO, "ar"))]
+        if chosen is not None and any(chosen == value for _, value in entries):
+            select = chosen
         self.quality.fill(entries, select)
         self.quality.setVisible(bool(entries))
         self._sync_rows()
@@ -569,10 +613,11 @@ class Composer(QWidget, Themed):
             self._preferences.put(settings.LAST_QUALITY, value.height)
         self._sync_rows()
 
-    def _fill_tracks(self, info: VideoInfo) -> None:
+    def _fill_tracks(self, info: VideoInfo, language: str = "") -> None:
         entries: list[tuple[str, Any]] = [("Original", "")]
         entries += [(track.display_name, track.format_id) for track in info.audio_tracks if track.language_code]
-        self.track.fill(entries if len(entries) > 2 else entries[:1], "")
+        select = next((track.format_id for track in info.audio_tracks if language and track.language_code == language), "")
+        self.track.fill(entries if len(entries) > 2 else entries[:1], select)
 
     def _toggle_options(self) -> None:
         self._options.setVisible(not self._options.isVisible())

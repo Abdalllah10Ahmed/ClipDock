@@ -48,10 +48,23 @@ class QualityTests(unittest.TestCase):
     def test_a_size_can_come_from_the_name_of_the_file(self) -> None:
         self.assertEqual(formats.build_qualities([{"format_id": "0", "ext": "mp4", "url": "https://x.test/a/clip_1080p.mp4?t=720p"}])[0].resolution_label, "1080p")
 
-    def test_a_clip_is_not_taken_from_a_dash_manifest(self) -> None:
-        quality = formats.build_qualities([video("v", 720), SOUND])[0]
-        self.assertTrue(formats.video_selector(quality, StreamPreference.QUALITY, clip=True).startswith("v[protocol!*=dash]+ba[ext=m4a][protocol!*=dash]/"))
-        self.assertNotIn("dash", formats.video_selector(quality, StreamPreference.QUALITY))
+    def test_a_clip_is_made_from_the_leanest_stream(self) -> None:
+        both = [video("big", 720, filesize=9_000_000), video("av1", 720, vcodec="av01.0", filesize=3_000_000), SOUND]
+        quality = formats.build_qualities(both)[0]
+        self.assertTrue(formats.video_selector(quality, StreamPreference.QUALITY, lean=True).startswith("av1+140/"))
+        self.assertTrue(formats.video_selector(quality, StreamPreference.QUALITY).startswith("big+140/"))
+
+    def test_an_hdr_stream_does_not_replace_an_ordinary_one(self) -> None:
+        found = formats.build_qualities([video("sdr", 2160, vcodec="vp9", tbr=9000), video("hdr", 2160, vcodec="vp9", tbr=20000, dynamic_range="HDR10"), SOUND])
+        self.assertEqual(found[0].format_id, "sdr")
+
+    def test_the_sound_is_stereo_in_the_original_language(self) -> None:
+        sounds = [
+            {**SOUND, "language_preference": 10}, {**SOUND, "format_id": "258", "abr": 384, "audio_channels": 6, "language_preference": 10},
+            {**SOUND, "format_id": "251", "ext": "webm", "acodec": "opus", "abr": 160, "language_preference": 10}, {**SOUND, "format_id": "140-es", "abr": 130, "language_preference": -1},
+        ]
+        self.assertEqual(formats.best_sound(sounds)["format_id"], "140")
+        self.assertEqual(formats.build_qualities([video("v", filesize=1_000_000), *sounds])[0].estimated_size_bytes, 2_000_000)
 
     def test_named_qualities_are_used_when_nothing_else_is_known(self) -> None:
         found = formats.build_qualities([{"format_id": "sd", "ext": "mp4", "url": "x"}, {"format_id": "hd", "ext": "mp4", "url": "y"}])

@@ -74,7 +74,7 @@ class WindowTestCase(SiteTestCase):
         return list(self.downloads.jobs.values())[-len(names):]
 
     def finish(self) -> None:
-        self.assertTrue(wait(lambda: not self.downloads.active and not self.downloads.running), "the downloads never ended")
+        self.assertTrue(wait(lambda: not self.downloads.active and not self.downloads.busy), "the downloads never ended")
 
     @staticmethod
     def answer(text: str) -> Any:

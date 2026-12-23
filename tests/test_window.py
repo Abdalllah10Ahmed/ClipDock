@@ -162,6 +162,59 @@ class DownloadingTests(WindowTestCase):
         self.finish()
         self.assertEqual(self.files(), ["Clip one.mp4", "Clip two.mp4"])
 
+    def pause_halfway(self):
+        self.site.slice_time = 0.02
+        job, = self.save("long")
+        self.assertTrue(wait(lambda: job.record.done > 1_500_000))
+        self.window.list.cards[job.record.id].pause.click()
+        return job, self.window.list.cards[job.record.id]
+
+    def test_a_paused_card_says_how_far_it_got(self) -> None:
+        job, card = self.pause_halfway()
+        self.assertEqual(job.state, "paused", "the card has to react at once")
+        for text in (card.status.text(), card.status.text()):
+            self.assertRegex(text, r"Paused \u00b7 \d+% \u00b7 1\.\d MB of 5\.5 MB$")
+        self.assertAlmostEqual(card.bar.percent, job.record.done / job.record.size * 100, delta=1)
+        self.finish()
+        self.assertRegex(card.status.text(), "Paused")
+
+    def test_a_paused_card_says_the_same_after_a_restart(self) -> None:
+        job, card = self.pause_halfway()
+        said, percent = card.status.text(), job.record.percent
+        self.close()
+        self.open()
+        card = next(iter(self.window.list.cards.values()))
+        self.assertEqual(card.status.text(), said)
+        self.site.slice_time = 0.0
+        seen = []
+        self.downloads.changed.connect(lambda job: seen.append(job.record.percent))
+        card.resume.click()
+        self.assertGreaterEqual(card.bar.percent, percent - 0.1, "the bar went back")
+        self.finish()
+        self.assertGreaterEqual(min(seen), percent - 0.1, "the bar went back")
+        self.assertEqual(self.files(), ["Clip long.mp4"])
+
+    def test_pausing_and_continuing_quickly_ends_well(self) -> None:
+        job, card = self.pause_halfway()
+        for _ in range(4):
+            card.resume.click()
+            wait(lambda: False, 0.15)
+            card.pause.click()
+        self.site.slice_time = 0.0
+        card.resume.click()
+        self.finish()
+        self.assertEqual((job.state, self.files()), ("complete", ["Clip long.mp4"]))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_download_shows_how_much_has_arrived(self) -> None:
+        self.site.slice_time = 0.02
+        job, = self.save("long")
+        self.assertTrue(wait(lambda: job.record.done > 1_000_000))
+        self.assertRegex(self.window.list.cards[job.record.id].status.text(), r"\d+% \u00b7 [\d.]+ MB of 5\.5 MB")
+        self.downloads.cancel(job.record.id)
+        self.finish()
+        self.assertEqual(self.leftovers(), [])
+
     def test_cancelling_deletes_only_its_own_pieces(self) -> None:
         self.site.delay = 0.5
         first, second = self.save("one", "two")

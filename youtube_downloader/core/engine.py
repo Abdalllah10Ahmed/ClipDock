@@ -13,12 +13,14 @@ import time
 import urllib.error
 import urllib.request
 from collections import OrderedDict
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as NotYet
 from dataclasses import dataclass, field, replace
 from io import StringIO
 from pathlib import Path
 from typing import Any, Callable
 
-from . import formats, links, network, pages, staging, ytdlp
+from . import clips, formats, links, network, pages, staging, ytdlp
 from .binaries import find_quickjs, require_ffmpeg
 from .errors import ACTION_NONE, AppError, CancelledError, DownloadFailure, ExtractionError, StorageError, UnsupportedContentError, failure, friendly_error, safe_log_error
 from .logging_setup import SafeYtDlpLogger, get_logger
@@ -26,7 +28,7 @@ from .models import (
     AUDIO_BITRATES, MAX_SUBTITLE_LANGUAGES, AnyRequest, CancelCheck, DownloadMode, DownloadRequest, DownloadResult, ItemUpdate, LinkDownloadRequest,
     PlaylistDownloadRequest, PlaylistDownloadResult, PlaylistInfo, PlaylistMedia, PlaylistQuality, ProgressCallback, SiteAccess, SubtitleSource, Trim, VideoInfo,
 )
-from .progress import HelperWatch, ProgressRelay, step_hook, transfer_hook
+from .progress import ALMOST, HelperWatch, Meter, ProgressRelay, step_hook
 from .settings import default_settings_directory
 from .urls import UrlValidationError, normalize_media_url
 
@@ -60,6 +62,13 @@ SMALL_RATE_LIMIT_WAITS = (10.0, 30.0)
 CAPTION_INTERVAL = 0.6
 
 _KEEP_READ_SECONDS = 600
+# What yt-dlp notes about the streams it would take by itself.  Left in, they
+# would mix with the ones that are chosen later.
+_CHOSEN = frozenset(
+    "requested_formats requested_downloads requested_subtitles format format_id format_note format_index url manifest_url ext protocol container language "
+    "filesize filesize_approx tbr vbr abr asr width height resolution fps dynamic_range vcodec acodec audio_channels aspect_ratio stretched_ratio quality has_drm "
+    "http_headers cookies fragments fragment_base_url downloader_options source_preference language_preference preference video_ext audio_ext".split()
+)
 _CLOSED_TITLES = {"[Private video]": "Private video", "[Deleted video]": "Deleted video"}
 _CLOSED_AVAILABILITY = {"private": "Private video", "needs_auth": "Needs an account", "premium_only": "For paying subscribers", "subscriber_only": "For channel members"}
 _BROWSER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
@@ -100,27 +109,31 @@ class _Plan:
     needs_ffmpeg: bool = True
 
 
+# Address, place in a post with several videos, and whether it was a quick look.
+_Key = tuple[str, int, bool]
+
+
 @dataclass
 class _Recent:
     """Pages read a moment ago, so pressing Download does not read them again."""
 
-    pages: "OrderedDict[tuple[str, int], tuple[float, dict[str, Any]]]" = field(default_factory=OrderedDict)
+    pages: "OrderedDict[_Key, tuple[float, dict[str, Any]]]" = field(default_factory=OrderedDict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def put(self, key: tuple[str, int], raw: dict[str, Any]) -> None:
+    def put(self, key: _Key, raw: dict[str, Any]) -> None:
         with self.lock:
             self.pages[key] = (time.monotonic(), raw)
             while len(self.pages) > 24:
                 self.pages.popitem(last=False)
 
-    def take(self, key: tuple[str, int]) -> dict[str, Any] | None:
+    def take(self, key: _Key) -> dict[str, Any] | None:
         with self.lock:
             read_at, raw = self.pages.get(key, (0.0, None))
             if raw is None or time.monotonic() - read_at > _KEEP_READ_SECONDS:
                 return None
             return copy.deepcopy(raw)
 
-    def drop(self, key: tuple[str, int]) -> None:
+    def drop(self, key: _Key) -> None:
         with self.lock:
             self.pages.pop(key, None)
 
@@ -139,6 +152,9 @@ class Engine:
         self._ydl_factory = ydl_factory
         self._access = access
         self._recent = _Recent()
+        # Closer looks at a link that are on their way, or were a moment ago.
+        self._closer: "OrderedDict[str, tuple[float, Future[VideoInfo]]]" = OrderedDict()
+        self._closer_lock = threading.Lock()
 
     # ---------------------------------------------------------------- options
 
@@ -159,13 +175,14 @@ class Engine:
             "continuedl": True,
             "overwrites": False,
             "concurrent_fragment_downloads": 4,
+            # Small bites, because a pause is only noticed between two of them.
+            "buffersize": 64 * 1024,
+            "noresizebuffer": True,
             "windowsfilenames": True,
             "trim_file_name": 180,
             # Holds YouTube's solved player code, which takes seconds to redo.
             "cachedir": str(default_settings_directory() / "cache"),
             "js_runtimes": {} if "quick" in via else detect_js_runtimes(),
-            "progress_hooks": [transfer_hook(relay)],
-            "postprocessor_hooks": [step_hook(relay)],
         }
         if "impersonate" in via:
             options["impersonate"] = ytdlp.load().ImpersonateTarget("chrome")
@@ -185,7 +202,12 @@ class Engine:
     # ---------------------------------------------------------------- reading
 
     def inspect(self, raw_url: str, *, progress: ProgressCallback | None = None, cancel_check: CancelCheck | None = None) -> VideoInfo | PlaylistInfo:
-        """Read a link and say what it is: one item, or a list of them."""
+        """Read a link and say what it is: one item, or a list of them.
+
+        YouTube needs a few seconds to read properly, but its title and list of
+        qualities can be had at once.  Those are returned while the closer look
+        is already on its way; ``complete`` waits for that one.
+        """
 
         relay = ProgressRelay(progress, cancel_check)
         relay.emit("reading", None, "Reading the link", force=True)
@@ -193,16 +215,74 @@ class Engine:
             url = normalize_media_url(raw_url)
         except UrlValidationError as error:
             raise ExtractionError(str(error), code="invalid_url", action=ACTION_NONE) from error
+        if _is_youtube(url) and links.guess(url).mode is not DownloadMode.PLAYLIST and self._ydl_factory is None:
+            self._look_closer(url)
         return self._inspect(url, relay)
 
-    def _inspect(self, url: str, relay: ProgressRelay, entry: int = 0) -> VideoInfo | PlaylistInfo:
+    @staticmethod
+    def lacks_sizes(info: VideoInfo) -> bool:
+        return info.rough
+
+    def complete(self, info: VideoInfo, *, cancel_check: CancelCheck | None = None) -> VideoInfo:
+        """The same video with what a first quick look leaves out: real sizes."""
+
+        relay = ProgressRelay(None, cancel_check)
+        if not info.rough:
+            return info
+        look = self._look_closer(info.normalized_url)
+        while not look.done():
+            relay.wait(0.05)
+        closer = look.result() if look.exception() is None else None
+        if closer is None or info.qualities and (not closer.qualities or closer.qualities[0].height < info.qualities[0].height):
+            # The quick look had more to offer, so its streams will have to do.
+            return info
+        return replace(closer, playlist_url=info.playlist_url)
+
+    def _look_closer(self, url: str) -> "Future[VideoInfo]":
+        """Read a video the thorough way in the background, once for everybody who asks."""
+
+        now = time.monotonic()
+        with self._closer_lock:
+            started, look = self._closer.get(url, (0.0, None))
+            age = now - started
+            if look is None or age > _KEEP_READ_SECONDS or age > 60 and look.done() and look.exception() is not None:
+                look = Future()
+                self._closer[url] = (now, look)
+                while len(self._closer) > 24:
+                    self._closer.popitem(last=False)
+                threading.Thread(target=self._fill, args=(look, url), name="closer-look", daemon=True).start()
+            return look
+
+    def _fill(self, look: "Future[VideoInfo]", url: str) -> None:
+        try:
+            info = self._inspect(url, ProgressRelay(None, None), closely=True)
+            if not isinstance(info, VideoInfo):
+                raise failure("unsupported_url")
+            look.set_result(info)
+        except BaseException as error:
+            look.set_exception(friendly_error(error))
+
+    def _inspect(self, url: str, relay: ProgressRelay, entry: int = 0, *, closely: bool = False) -> VideoInfo | PlaylistInfo:
         guess = links.guess(url)
         if guess.blocked:
             raise UnsupportedContentError(guess.blocked, code="not_possible")
         if guess.mode is DownloadMode.THUMBNAIL:
             name = Path(url.split("?", 1)[0]).stem or "Image"
             return VideoInfo(video_id=name, title=name, thumbnail_url=url, normalized_url=url, site=guess.site)
-        raw, via = self._read(links.reading_url(url), relay, entry)
+        address = links.reading_url(url)
+        if not (closely and _is_youtube(url)):
+            raw, via = self._read(address, relay, entry)
+        else:
+            try:
+                raw, via = self._read(address, relay, entry, closely=True)
+                # Without the answer to its challenge there is one small file at most.
+                solved = raw.get("entries") is not None or len({formats.height_of(stream) for stream in raw.get("formats") or []}) > 2
+            except AppError as error:
+                if error.code in _FINAL_CODES | _SIGN_IN_CODES:
+                    raise
+                solved = False
+            if not solved:
+                raw, via = self._read(address, relay, entry)
         relay.check_cancelled()
         info = self._describe(raw, url, via, entry)
         if isinstance(info, VideoInfo) and guess.playlist_url:
@@ -224,11 +304,10 @@ class Engine:
             return (*(item for item in via if item != "impersonate"), "impersonate", "page")
         return None
 
-    def _read(self, url: str, relay: ProgressRelay, entry: int) -> tuple[dict[str, Any], tuple[str, ...]]:
+    def _read(self, url: str, relay: ProgressRelay, entry: int, *, closely: bool = False) -> tuple[dict[str, Any], tuple[str, ...]]:
         # YouTube's challenge takes seconds to solve and is not needed to list
-        # the qualities.  Saving tries without it as well, and solves it then
-        # if the site insists.
-        via: tuple[str, ...] = ("quick",) if links.site_name(url).startswith("YouTube") else ("impersonate", "page") if pages.comes_first(url) else ()
+        # the qualities.  What it hides are the plain files, with their sizes.
+        via: tuple[str, ...] = ("impersonate", "page") if pages.comes_first(url) else ("quick",) if _is_youtube(url) and not closely else ()
         first_problem: AppError | None = None
         started = time.monotonic()
         attempt = 0
@@ -237,6 +316,10 @@ class Engine:
             try:
                 options = self._options(relay, via)
                 options.update({"extract_flat": "in_playlist", "playlistend": MAX_PLAYLIST_VIDEOS + 1, "logger": SafeYtDlpLogger(self._logger, _page_counter(relay))})
+                if _is_youtube(url) and "quick" not in via:
+                    # The same pictures as lists of small pieces: no stated size,
+                    # and a pause loses the pieces that were on their way.
+                    options["extractor_args"] = {"youtube": {"skip": ["hls"]}}
                 if attempt == 0 and "impersonate" not in via:
                     options["socket_timeout"] = FIRST_TIMEOUT
                 if entry:
@@ -247,10 +330,7 @@ class Engine:
                     raw = tidy(raw) if tidy else raw
                 if not isinstance(raw, dict) or raw.get("entries") is not None and not any(raw["entries"]):
                     raise failure("no_media")
-                if "quick" in via and not raw.get("entries") and len({formats.height_of(item) for item in raw.get("formats") or []}) < 3:
-                    via = tuple(item for item in via if item != "quick")
-                    continue
-                return raw, tuple(item for item in via if item != "quick")
+                return raw, via
             except Exception as error:
                 if relay.cancelled:
                     raise CancelledError() from error
@@ -326,11 +406,15 @@ class Engine:
             stream.update({key: network.secured(str(stream[key])) for key in ("url", "manifest_url") if stream.get(key)})
         duration = formats.number(raw.get("duration"))
         qualities = tuple(formats.build_qualities(streams, duration))
+        if "quick" in via:
+            # YouTube's lists state the highest speed they may need, which is
+            # about twice what the file weighs.  No size is better than that.
+            qualities = tuple(replace(item, estimated_size_bytes=None, smaller_format_id=None, smaller_size_bytes=None) for item in qualities)
         audio = any(formats.carries_audio(item) for item in streams if isinstance(item, dict) and not formats.is_storyboard(item))
         thumbnail = formats.largest_thumbnail(raw)
         if not (qualities or audio or thumbnail):
             raise failure("no_media")
-        self._recent.put((url, entry), raw)
+        self._recent.put((url, entry, "quick" in via), {key: value for key, value in raw.items() if key not in _CHOSEN} if raw.get("formats") else raw)
         return VideoInfo(
             video_id=str(raw.get("id") or raw.get("display_id") or url),
             title=_tidy_title(raw),
@@ -367,8 +451,8 @@ class Engine:
             raise friendly_error(error) from error
 
     def _save_link(self, request: LinkDownloadRequest, relay: ProgressRelay) -> DownloadResult | PlaylistDownloadResult:
-        relay.emit("reading", None, "Reading the link", force=True)
-        info = self._inspect(normalize_media_url(request.url), relay)
+        url = normalize_media_url(request.url)
+        info, kept = self._continue(request.pieces, url, relay)
         relay.emit("reading", None, "Starting", info=info)
         if isinstance(info, PlaylistInfo):
             try:
@@ -379,10 +463,36 @@ class Engine:
                 PlaylistDownloadRequest(
                     info.normalized_url, request.output_dir, info, request.quality, media, request.audio_bitrate, preference=request.preference,
                     subtitle_format=request.subtitle_format, subtitle_source=request.subtitle_source, subtitle_language=request.subtitle_language, embed_cover=request.embed_cover,
+                    pieces=request.pieces,
                 ),
                 relay,
             )
-        return self._save_one(self._resolve(request, info, request.media, request.quality), relay)
+        return self._save_one(self._resolve(request, info, request.media, request.quality), relay, kept)
+
+    def _continue(self, pieces: tuple[str, ...], url: str, relay: ProgressRelay, entry: int | None = None) -> tuple[VideoInfo | PlaylistInfo, staging.Kept | None]:
+        """What a link holds, without asking the site if an earlier try wrote it down."""
+
+        kept = staging.find(pieces, url, entry)
+        if kept is not None and kept.raw:
+            try:
+                return self._describe_video(kept.raw, url, kept.via, kept.entry), kept
+            except Exception as error:
+                safe_log_error(self._logger, error, operation="continue")
+        relay.emit("reading", None, "Reading the link", force=True)
+        # The same way as before, or it would offer other files than the pieces are from.
+        return self._inspect(url, relay, entry or 0, closely=kept is None or "quick" not in kept.via), kept
+
+    def _with_sizes(self, request: DownloadRequest, relay: ProgressRelay) -> DownloadRequest:
+        """The same choice, made from the closer look at a video."""
+
+        relay.emit("reading", None, "Getting ready", force=True)
+        info = self.complete(request.info, cancel_check=lambda: relay.cancelled)
+        if info.rough:
+            return request
+        track = next((track for track in request.info.audio_tracks if track.format_id == request.audio_track_id), None)
+        same = next((other.format_id for other in info.audio_tracks if track and other.language_code == track.language_code), "")
+        quality = request.quality and formats.nearest_quality(info.qualities, PlaylistQuality(request.quality.height, request.quality.fps))
+        return replace(request, info=info, quality=quality, audio_track_id=same)
 
     @staticmethod
     def _resolve(request: Any, info: VideoInfo, mode: DownloadMode, target: PlaylistQuality | None) -> DownloadRequest:
@@ -411,8 +521,10 @@ class Engine:
                 raise DownloadFailure("Choose a video quality first.", code="quality_missing")
             track = request.audio_track_id if request.merge_audio_track else ""
             both = bool(track and request.keep_original_audio and not request.quality.has_audio)
+            # A clip that starts at the beginning is not encoded again.
+            lean = request.trim is not None and request.trim.start > 0
             options: dict[str, Any] = {
-                "format": formats.video_selector(request.quality, request.preference, audio_track=track, keep_original=request.keep_original_audio, clip=bool(request.trim)),
+                "format": formats.video_selector(request.quality, request.preference, audio_track=track, keep_original=request.keep_original_audio, lean=lean),
                 "merge_output_format": "mp4",
                 "audio_multistreams": both,
             }
@@ -426,7 +538,7 @@ class Engine:
             if not info.audio_available:
                 raise UnsupportedContentError("There is no sound in this one.")
             options = {
-                "format": f"{request.audio_track_id}/ba[ext=m4a]/ba/b" if request.audio_track_id else "ba[ext=m4a]/ba/b",
+                "format": formats.sound_selector(request.audio_track_id, next((quality.sound_id for quality in info.qualities if quality.sound_id), "")),
                 "postprocessors": [
                     {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": str(request.audio_bitrate)},
                     {"key": "FFmpegMetadata", "add_metadata": True, "add_chapters": False, "add_infojson": False},
@@ -463,151 +575,201 @@ class Engine:
                 raise DownloadFailure("The end of the clip has to come after its start.", code="trim_invalid", action=ACTION_NONE)
             end = request.trim.end if request.trim.end is not None else float("inf")
             plan.options["download_ranges"] = module.download_range_func(None, [(request.trim.start, end)])
-            # Microseconds.  Left alone, FFmpeg waits for a stalled site forever.
-            plan.options["external_downloader_args"] = {"ffmpeg_i": ["-rw_timeout", str(TIMEOUT * 1_000_000)]}
             if request.mode is DownloadMode.VIDEO:
-                # Without this a cut starts at the nearest keyframe, which can
-                # be several seconds away from the time that was typed.
+                # Only heard if yt-dlp ever stops asking ClipDock for the clip.
                 plan.options["force_keyframes_at_cuts"] = True
                 if info.audio_available:
                     plan.steps = ((lambda ydl: _sound_check(module, ydl), "post_process"), *plan.steps)
-                if not request.quality.has_audio or request.quality.extension in {"mp4", "m4v"}:
-                    # Anything else, such as WebM, cannot hold these codecs.
-                    plan.options["external_downloader_args"]["ffmpeg_o"] = ["-c:v", "libx264", "-crf", "19", "-preset", "veryfast", "-c:a", "aac", "-b:a", "192k"]
         return plan
 
-    def _save_one(self, request: DownloadRequest, relay: ProgressRelay) -> DownloadResult:
+    def _save_one(self, request: DownloadRequest, relay: ProgressRelay, kept: staging.Kept | None = None) -> DownloadResult:
         output_dir = _usable_folder(request.output_dir)
         if request.mode is DownloadMode.THUMBNAIL:
             return self._save_image(request, output_dir, relay)
-        plan = self._plan(request)
-        options = {**self._options(relay, request.info.via), **plan.options}
-        try:
-            options["ffmpeg_location"] = str(self._ffmpeg_path or require_ffmpeg())
-        except AppError:
-            if plan.needs_ffmpeg:
-                raise
-        work = staging.work_folder(output_dir, request.info.site, request.info.video_id, request.info.entry_index, *plan.identity)
-        if not staging.names.claim(work, may_exist=True):
-            raise DownloadFailure("This is already downloading to that folder.", code="duplicate", action=ACTION_NONE)
-        targets: tuple[Path, ...] = ()
+        if request.info.rough and request.mode is not DownloadMode.SUBTITLES and kept is None:
+            request = self._with_sizes(request, relay)
+        info, plan = request.info, self._plan(request)
+        if plan.needs_ffmpeg and self._ffmpeg_path is None:
+            require_ffmpeg()
+        work = kept.folder if kept else staging.work_folder(output_dir, info.site, info.video_id, info.entry_index, *plan.identity)
+        if kept and kept.format and "format" in plan.options:
+            # What the pieces were made with, even if this version would choose otherwise.
+            plan.options["format"] = kept.format
+        while not staging.names.claim(work, may_exist=True, leaving=lambda: relay.cancelled):
+            if not staging.names.is_leaving(work):
+                raise DownloadFailure("This is already downloading to that folder.", code="duplicate", action=ACTION_NONE)
+            relay.wait(0.05)  # it was paused a moment ago and is letting go
+        finished = False
         try:
             try:
                 staging.prepare(work)
             except OSError as error:
                 raise StorageError("The download folder cannot be written to.") from error
-            options["paths"] = {"home": str(output_dir), "temp": str(work)}
-            options["outtmpl"] = {"default": "%(title).150B.%(ext)s"}
-            relay.emit("starting", 0.0, "Starting", work=str(work))
-            stem, targets = self._claim_name(request, plan, options, output_dir)
-            staging.adopt_older_pieces(work, stem)
-            options["outtmpl"] = {"default": f"{stem.replace('%', '%%')}.%(ext)s"}
-            self._logger.info("download_started mode=%s", request.mode.value)
-            return self._run(request, plan, options, work, targets, relay)
+            relay.emit("starting", None, "Starting", work=str(work))
+            if staging.has_older_pieces(work):
+                staging.adopt_older_pieces(work, self._file_name(info))
+            self._logger.info("download_started mode=%s continued=%s", request.mode.value, _has_pieces(work))
+            result = self._run(request, plan, work, output_dir, relay)
+            finished = True
+            return result
         finally:
-            staging.names.release(work, *targets)
-            if not _has_pieces(work):
+            staging.names.release(work)
+            if finished or not _has_pieces(work):
                 staging.discard(work)
 
-    def _claim_name(self, request: DownloadRequest, plan: _Plan, options: dict[str, Any], output_dir: Path) -> tuple[str, tuple[Path, ...]]:
-        """Pick a free filename once, so a retry keeps using the same one."""
+    def _file_name(self, info: VideoInfo) -> str:
+        """The title as a file name, which yt-dlp knows every Windows rule for."""
+
+        ydl = self._new_ydl({"quiet": True, "logger": SafeYtDlpLogger(self._logger), "windowsfilenames": True, "trim_file_name": 180, "outtmpl": {"default": "%(title).150B.%(ext)s"}})
+        prepared = ydl.prepare_filename({"id": info.video_id, "title": info.title[:180], "ext": "x"})
+        # Windows drops dots at the end of a name, and many titles end in "...".
+        return Path(prepared).name.removesuffix(".x").rstrip(" .") or "Download"
+
+    def _claim_name(self, request: DownloadRequest, extension: str, languages: list[str], output_dir: Path) -> tuple[Path, ...]:
+        """Free names for the finished files, reserved until they are there."""
 
         info = request.info
-        suffix = f" ({request.trim.label})" if request.trim and not plan.languages else ""
-        # yt-dlp cleans the title, because it knows every Windows rule for it.
-        ydl = self._new_ydl(dict(options))
-        prepared = ydl.prepare_filename({"id": info.video_id, "title": f"{info.title[:180]}", "ext": "x"})
-        # Windows drops dots at the end of a name, and many titles end in "...".
-        base = Path(prepared).name.removesuffix(".x").rstrip(" .") or "Download"
-        safe_id = re.sub(r"[^\w-]", "_", info.video_id)[:40]
+        suffix = f" ({request.trim.label})" if request.trim and not languages else ""
+        base, safe_id = self._file_name(info), re.sub(r"[^\w-]", "_", info.video_id)[:40]
         for name in (base, f"{base} [{safe_id}]", *(f"{base} [{safe_id}] ({number})" for number in range(2, 200))):
             stem = f"{name}{suffix}"
-            targets = tuple(output_dir / f"{stem}.{language}{plan.extension}" for language in plan.languages) or (output_dir / f"{stem}{plan.extension}",)
+            targets = tuple(output_dir / f"{stem}.{language}{extension}" for language in languages) or (output_dir / f"{stem}{extension}",)
             if staging.names.claim(*targets):
-                return stem, targets
+                return targets
         raise StorageError("There are already too many files with this name in the folder.")
 
-    def _run(self, request: DownloadRequest, plan: _Plan, options: dict[str, Any], work: Path, targets: tuple[Path, ...], relay: ProgressRelay) -> DownloadResult:
-        key = (request.info.normalized_url or request.url, request.info.entry_index)
+    def _saving_options(self, request: DownloadRequest, plan: _Plan, work: Path, relay: ProgressRelay, meter: Meter) -> dict[str, Any]:
+        options = {**self._options(relay, request.info.via), "progress_hooks": [meter.hook], "postprocessor_hooks": [step_hook(relay)], **plan.options}
+        options["paths"], options["outtmpl"] = {"home": str(work)}, {"default": f"{staging.MEDIA}.%(ext)s"}
+        try:
+            options["ffmpeg_location"] = str(self._ffmpeg_path or require_ffmpeg())
+        except AppError:
+            pass  # asked for already, if this download needs it
+        return options
+
+    def _run(self, request: DownloadRequest, plan: _Plan, work: Path, output_dir: Path, relay: ProgressRelay) -> DownloadResult:
+        info, trim = request.info, request.trim if request.mode is not DownloadMode.SUBTITLES else None
         waits = list(MEDIA_RATE_LIMIT_WAITS if plan.waits is None else plan.waits)
-        popen = None if self._ydl_factory else ytdlp.load().Popen
+        extra: dict[str, Any] = {}
+        # Whether the page was read just for this try, or its links may be old.
+        read_again = False
         problem: AppError | None = None
+        result: Any = None
         while True:
-            raw = self._recent.take(key)
+            key = (info.normalized_url or request.url, info.entry_index, info.rough)
+            meter = Meter(relay)
+            staging.loosen_ends(work)
+            meter.continue_from(work)
             try:
-                if popen is None:
-                    result = self._transfer(key, raw, plan, options, request.info.via)
-                else:
-                    with HelperWatch(relay, popen, work, report_size=bool(request.trim)):
-                        result = self._transfer(key, raw, plan, options, request.info.via)
+                raw = self._recent.take(key)
+                if raw is None:
+                    relay.emit("reading", None, "Reading the link again" if read_again else "Reading the link", force=True)
+                    fresh = self._inspect(key[0], relay, info.entry_index, closely=not info.rough)
+                    if not isinstance(fresh, VideoInfo):
+                        raise failure("unsupported_url")
+                    info, read_again = replace(info, via=fresh.via), True
+                    key = (*key[:2], info.rough)
+                    raw = self._recent.take(key) or {}
+                staging.keep(work, url=key[0], entry=info.entry_index, format=str(plan.options.get("format") or ""), via=info.via, raw=None if "sign_in" in info.via else raw)
+                options = {**self._saving_options(replace(request, info=info), plan, work, relay, meter), **extra}
+                result = self._transfer(raw, plan, options, relay, meter, trim, sound_only=request.mode is DownloadMode.AUDIO, labels=self._labels(request))
                 relay.check_cancelled()
-                if not plan.languages:
-                    _settle_name(result, targets[0])
                 problem = None
                 break
             except Exception as error:
                 if relay.cancelled:
                     raise CancelledError() from error
                 problem = friendly_error(error)
-                if "download_ranges" in options and problem.code in {"ffmpeg_failed", "refused", "download_failed"} and (raw is None or "no sound" in str(error)):
-                    # Some sites turn FFmpeg away, and only it can fetch a part.
+                if trim is not None and (problem.code == "not_cuttable" or read_again and problem.code in {"ffmpeg_failed", "refused", "download_failed", "unexpected"}):
                     relay.emit("waiting", None, "Getting the whole file first, the clip is cut afterwards", force=True)
-                    for name in ("download_ranges", "force_keyframes_at_cuts", "external_downloader_args"):
-                        options.pop(name, None)
-                    plan = self._plan(replace(request, trim=None))
-                    module, trim = ytdlp.load(), request.trim
-                    plan.steps = ((lambda ydl: _cut(module, ydl, trim), "post_process"), *plan.steps)
-                    options["format"] = plan.options["format"]
+                    plan, trim = self._whole_first(request, relay), None
                     continue
-                if raw is not None and problem.code not in {"disk_full", "storage_error", "missing_dependency", "rate_limited"}:
+                if not read_again and problem.code not in {"disk_full", "storage_error", "missing_dependency", "rate_limited"}:
                     # The page was read earlier and its links may have expired.
                     self._recent.drop(key)
+                    read_again = True
                     continue
-                if problem.code in {"refused", "network_failure"} and popen is not None and "impersonate" not in options:
+                if problem.code in {"refused", "network_failure"} and self._ydl_factory is None and "impersonate" not in extra:
                     # Some sites show the page to anyone and the video to browsers.
-                    options["impersonate"] = ytdlp.load().ImpersonateTarget("chrome")
+                    extra["impersonate"] = ytdlp.load().ImpersonateTarget("chrome")
                     continue
                 if problem.code == "rate_limited" and waits:
                     wait = waits.pop(0)
                     relay.emit("waiting", None, f"The site asked to slow down, waiting {int(wait)} seconds", force=True)
                     relay.wait(wait)
-                    options["concurrent_fragment_downloads"] = 1
+                    extra["concurrent_fragment_downloads"] = 1
                     if plan.languages:
-                        options["sleep_interval_subtitles"] = 2.0
+                        extra["sleep_interval_subtitles"] = 2.0
                     continue
                 safe_log_error(self._logger, error, operation=request.mode.value)
                 problem.__cause__ = problem.__cause__ or (error if error is not problem else None)
                 arrived = [language for language in plan.languages if any(f".{language}." in piece.name for piece in work.glob("*"))]
-                if arrived and options["subtitleslangs"] != arrived:
+                if arrived and extra.get("subtitleslangs") != arrived and len(arrived) < len(plan.languages):
                     # Finish the languages that did arrive; nothing new is asked for.
-                    options["subtitleslangs"] = arrived
+                    extra["subtitleslangs"] = arrived
                     continue
                 break
-        saved = tuple(path for path in targets if _has_content(path))
+        saved = self._put_away(request, plan, work, output_dir, result)
         if not saved:
             if problem is not None:
                 raise problem
             raise DownloadFailure("The site did not send the file. Try again, or choose another quality.", code="missing_output")
-        warning = f"{len(saved)} of {len(targets)} subtitle files were saved before the site stopped answering." if len(saved) < len(targets) else ""
+        expected = max(1, len(plan.languages))
+        warning = f"{len(saved)} of {expected} subtitle files were saved before the site stopped answering." if len(saved) < expected else ""
         relay.emit("completed", 100.0, "Saved", force=True)
         self._logger.info("download_completed mode=%s files=%d", request.mode.value, len(saved))
         return DownloadResult(saved[0], request.mode, saved, warning)
 
-    def _transfer(self, key: tuple[str, int], raw: dict[str, Any] | None, plan: _Plan, options: dict[str, Any], via: tuple[str, ...]) -> Any:
-        address, entry = key
-        run_options = dict(options)
-        if entry and raw is None:
-            run_options["playlist_items"] = str(entry)
-        ydl = self._new_ydl(run_options)
-        if not self._ydl_factory:
-            # yt-dlp's clip downloader looks for FFmpeg here, not in its options.
-            ytdlp.load().FFmpegPostProcessor._ffmpeg_location.set(options.get("ffmpeg_location"))
-        for factory, stage in plan.steps:
-            ydl.add_post_processor(factory(ydl), when=stage)
-        with ydl:
-            if raw is not None:
+    def _put_away(self, request: DownloadRequest, plan: _Plan, work: Path, output_dir: Path, result: Any) -> tuple[Path, ...]:
+        """Give what was made its real name, in the folder the user chose."""
+
+        if plan.languages:
+            made = {language: work / f"{staging.MEDIA}.{language}{plan.extension}" for language in plan.languages}
+            made = {language: path for language, path in made.items() if _has_content(path)}
+        else:
+            entries = [result, *(result.get("entries") or [])] if isinstance(result, dict) else []
+            reported = [Path(str(item.get("filepath") or "")) for entry in entries if isinstance(entry, dict) for item in entry.get("requested_downloads") or []]
+            made = {"": path for path in (*reported, work / f"{staging.MEDIA}{plan.extension}") if path.suffix.lower() == plan.extension and _has_content(path)}
+        if not made:
+            return ()
+        targets = self._claim_name(request, plan.extension, [language for language in made if language], output_dir)
+        try:
+            for path, target in zip(made.values(), targets):
+                _move(path, target)
+        finally:
+            staging.names.release(*targets)
+        return targets
+
+    def _whole_first(self, request: DownloadRequest, relay: ProgressRelay) -> _Plan:
+        """The plan for a clip of something that can only be fetched as a whole."""
+
+        plan, trim, module = self._plan(replace(request, trim=None)), request.trim, ytdlp.load()
+        ffmpeg = str(self._ffmpeg_path or require_ffmpeg())
+        plan.steps = ((lambda ydl: _cut(module, ydl, trim, ffmpeg, relay, request.info.duration), "post_process"), *plan.steps)
+        return plan
+
+    @staticmethod
+    def _labels(request: DownloadRequest) -> list[str]:
+        """Names for the sound tracks of a clip; whole files get theirs when they are joined."""
+
+        if request.mode is not DownloadMode.VIDEO or not request.audio_track_id or not request.merge_audio_track or request.quality is None or request.quality.has_audio:
+            return []
+        return _track_labels(request.info, request.audio_track_id, 1 if request.keep_original_audio else 0)
+
+    def _transfer(self, raw: dict[str, Any], plan: _Plan, options: dict[str, Any], relay: ProgressRelay, meter: Meter, trim: Trim | None, *, sound_only: bool, labels: list[str]) -> Any:
+        ydl = self._new_ydl(options)
+        if self._ydl_factory is not None:
+            with ydl:
                 return ydl.process_ie_result(raw, download=True)
-            return ydl.extract_info(_address(address, via), download=True)
+        module = ytdlp.load()
+        # yt-dlp's clip downloader looks for FFmpeg here, not in its options.
+        module.FFmpegPostProcessor._ffmpeg_location.set(options.get("ffmpeg_location"))
+        for factory, stage in ((lambda ydl: _size_note(module, ydl, meter), "before_dl"), *plan.steps):
+            ydl.add_post_processor(factory(ydl), when=stage)
+        if trim is not None:
+            ydl.dl = _clip_downloader(module, ydl, trim, options, relay, meter, sound_only, labels)
+        with HelperWatch(relay, module.Popen), ydl:
+            return ydl.process_ie_result(raw, download=True)
 
     # --------------------------------------------------------------- playlist
 
@@ -631,7 +793,7 @@ class Engine:
             place = f"{position + 1} of {total}"
             relay.emit("playlist", position / total * 100, f"{place}, reading", item=ItemUpdate(video.video_id, video.title, "running"))
             try:
-                info = video if video.qualities or video.entry_index else self._inspect(_entry_address(video.normalized_url), relay)
+                info, kept = (video, None) if video.qualities else self._continue(request.pieces, _entry_address(video.normalized_url), relay, video.entry_index)
                 if isinstance(info, PlaylistInfo):
                     raise UnsupportedContentError("This entry is a playlist itself. Paste it on its own.")
                 if links.is_file(video.normalized_url):
@@ -640,7 +802,7 @@ class Engine:
                 item = self._resolve(request, info, media.mode, request.quality)
                 if item.quality and request.quality and item.quality.height < request.quality.height:
                     lower += 1
-                result = self._save_one(item, _ItemRelay(relay, position, total, place))
+                result = self._save_one(item, _ItemRelay(relay, position, total, place), kept)
             except CancelledError:
                 raise
             except Exception as error:
@@ -716,10 +878,14 @@ class _ItemRelay(ProgressRelay):
     def cancelled(self) -> bool:
         return self._parent.cancelled
 
-    def emit(self, phase: str, percent: float | None, message: str, *, speed: str | None = None, eta: str | None = None, work: str = "", force: bool = False, **_: Any) -> None:
+    def emit(
+        self, phase: str, percent: float | None, message: str, *, speed: str | None = None, eta: str | None = None, work: str = "",
+        done: float = 0, size: float = 0, exact: bool = True, force: bool = False, **_: Any,
+    ) -> None:
         self._highest = max(self._highest, percent or 0.0)
         overall = (self._position + self._highest / 100) / self._total * 100
-        self._parent.emit("playlist", overall, f"{self._place}, {message[:1].lower()}{message[1:]}", speed=speed, eta=eta, work=work, force=force)
+        message = self._place if message == "Downloading" else f"{self._place}, {message[:1].lower()}{message[1:]}"
+        self._parent.emit("playlist", overall, message, speed=speed, eta=eta, work=work, done=done, size=size, exact=exact, force=force)
 
 
 # --------------------------------------------------------------------- helpers
@@ -727,6 +893,10 @@ class _ItemRelay(ProgressRelay):
 
 def _address(url: str, via: tuple[str, ...]) -> str:
     return f"{pages.PREFIX}{url}" if "page" in via else url
+
+
+def _is_youtube(url: str) -> bool:
+    return links.site_name(url).startswith("YouTube")
 
 
 def _page_counter(relay: ProgressRelay) -> Callable[[str], None]:
@@ -763,7 +933,7 @@ def _tidy_title(raw: dict[str, Any]) -> str:
 def _has_pieces(folder: Path) -> bool:
     """Whether there is anything worth continuing from."""
 
-    leftovers = {".jpg", ".jpeg", ".png", ".webp", ".srt", ".vtt", ".ytdl"}
+    leftovers = {".jpg", ".jpeg", ".png", ".webp", ".srt", ".vtt", ".ytdl", ".json", ".map"}
     try:
         return any(piece.is_file() and piece.suffix.lower() not in leftovers and piece.stat().st_size > 0 for piece in folder.rglob("*"))
     except OSError:
@@ -777,17 +947,19 @@ def _has_content(path: Path) -> bool:
         return False
 
 
-def _settle_name(result: Any, target: Path) -> None:
-    """Give the finished file the claimed name if yt-dlp chose another one."""
+def _move(path: Path, target: Path) -> None:
+    """Virus scanners hold on to new files for a moment, so one try is not enough."""
 
-    if _has_content(target) or not isinstance(result, dict):
-        return
-    entries = [result, *(item for item in result.get("entries") or [] if isinstance(item, dict))]
-    for download in (item for entry in entries for item in entry.get("requested_downloads") or []):
-        produced = Path(str(download.get("filepath") or ""))
-        if produced.suffix.lower() == target.suffix and _has_content(produced):
-            produced.replace(target)
+    for wait in (0.1, 0.3, 0.8, 2.0, None):
+        try:
+            os.replace(path, target)
             return
+        except PermissionError as error:
+            if wait is None:
+                raise StorageError("The finished file could not be moved to the folder. Check that the folder can be written to.") from error
+            time.sleep(wait)
+        except OSError as error:
+            raise friendly_error(error) from error
 
 
 def _usable_folder(folder: Path) -> Path:
@@ -856,7 +1028,43 @@ def _sound_check(module: ytdlp.YtDlp, ydl: Any) -> Any:
     return SoundCheckPP(ydl)
 
 
-def _cut(module: ytdlp.YtDlp, ydl: Any, trim: Trim) -> Any:
+def _size_note(module: ytdlp.YtDlp, ydl: Any, meter: Meter) -> Any:
+    """Tells the meter what is coming, once yt-dlp has chosen the streams."""
+
+    class SizeNotePP(module.FFmpegPostProcessor):  # type: ignore[name-defined, misc]
+        def run(self, info: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
+            if not (info.get("section_start") or info.get("section_end")):
+                meter.expect(info.get("requested_formats") or [info], formats.number(info.get("duration")))
+            return [], info
+
+    return SizeNotePP(ydl)
+
+
+def _clip_downloader(module: ytdlp.YtDlp, ydl: Any, trim: Trim, options: dict[str, Any], relay: ProgressRelay, meter: Meter, sound_only: bool, labels: list[str]) -> Callable[..., Any]:
+    """What yt-dlp calls to fetch a file, with clips made by ClipDock itself."""
+
+    usual = ydl.dl
+
+    def fetch(name: str, info: dict[str, Any], *rest: Any, **more: Any) -> Any:
+        if not (info.get("section_start") or info.get("section_end")):
+            return usual(name, info, *rest, **more)
+        streams = info.get("requested_formats") or [info]
+
+        def send(address: str, headers: dict[str, str]) -> Any:
+            asked = next((stream.get("impersonate") for stream in streams if stream.get("impersonate") is not None), None)
+            browser = ydl._parse_impersonate_targets(asked)[0] if asked is not None and hasattr(ydl, "_parse_impersonate_targets") else None
+            return ydl.urlopen(module.Request(address, headers={"Accept-Encoding": "identity", **headers}, extensions={"impersonate": browser} if browser else {}))
+
+        clips.save(
+            streams, Path(name), trim, ffmpeg=str(options["ffmpeg_location"]), send=send, relay=relay, meter=meter,
+            duration=formats.number(info.get("duration")), sound_only=sound_only, labels=labels,
+        )
+        return True, True
+
+    return fetch
+
+
+def _cut(module: ytdlp.YtDlp, ydl: Any, trim: Trim, ffmpeg: str, relay: ProgressRelay, duration: float | None) -> Any:
     """Keep one part of a file that had to be downloaded whole."""
 
     class CutPP(module.FFmpegPostProcessor):  # type: ignore[name-defined, misc]
@@ -864,9 +1072,13 @@ def _cut(module: ytdlp.YtDlp, ydl: Any, trim: Trim) -> Any:
             source = Path(str(info["filepath"]))
             sound = source.suffix.lower() == ".mp3"
             target = source.with_name(f"{source.stem}.cut{'.mp3' if sound else '.mp4'}")
-            place = ["-ss", str(trim.start), *(["-t", str(trim.end - trim.start)] if trim.end is not None else [])]
-            encode = ["-c", "copy"] if sound else ["-c:v", "libx264", "-crf", "19", "-preset", "veryfast", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
-            self.real_run_ffmpeg([(str(source), place)], [(str(target), encode)])
+            end = trim.end if trim.end is not None else duration
+
+            def tick(written: float) -> None:
+                share = f" {min(99, int(written / (end - trim.start) * 100))}%" if end and end > trim.start else ""
+                relay.emit("processing", ALMOST, f"Cutting the clip{share}")
+
+            clips.cut(ffmpeg, [str(source)], target, trim, relay=relay, tick=tick, sound_only=sound)
             source.unlink()
             finished = source.with_suffix(target.suffix)
             target.replace(finished)

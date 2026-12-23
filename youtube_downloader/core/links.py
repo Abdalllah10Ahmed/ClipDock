@@ -8,8 +8,9 @@ really finds replaces the guess.
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
-from urllib.parse import parse_qs, urlsplit, urlunsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit, urlunsplit
 
 from .models import DownloadMode
 from .urls import UrlValidationError, normalize_media_url
@@ -152,6 +153,22 @@ def guess(url: str) -> LinkGuess:
     if any(_on(host, audio_host) for audio_host in AUDIO_SITES):
         return LinkGuess(url, DownloadMode.AUDIO, site)
     return LinkGuess(url, DownloadMode.VIDEO, site)
+
+
+def expires_at(address: str) -> float | None:
+    """When a file's address stops working, if the address itself says so."""
+
+    parts = urlsplit(address)
+    limits = [float(moment) for moment in re.findall(r"/expire/(\d{10})/", parts.path)]  # YouTube's lists
+    for name, value in parse_qsl(parts.query):
+        name, digits = name.lower(), re.search(r"(?:^|~|=)(\d{10})(?:\D|$)", value)
+        if name in {"expire", "expires", "x-expires", "exp", "e", "hdnts", "hdnea", "token", "validto", "end"} and digits:
+            limits.append(float(digits.group(1)))
+        elif name == "oe" and re.fullmatch(r"[0-9a-fA-F]{8}", value):  # Instagram and Facebook
+            limits.append(float(int(value, 16)))
+    now = time.time()
+    # Other ten digit numbers exist, so only a date in the coming year counts.
+    return min((limit for limit in limits if limit < now + 366 * 86400), default=None)
 
 
 def reading_url(url: str) -> str:

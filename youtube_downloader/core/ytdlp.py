@@ -54,6 +54,7 @@ class YtDlp:
     ImpersonateTarget: Any
     download_range_func: Any
     Popen: Any
+    Request: Any
     extractors: Callable[[], list[Any]]
 
 
@@ -146,6 +147,7 @@ def _customised(base: Any, extractors: Callable[[], list[Any]]) -> Any:
 def _import() -> YtDlp:
     from yt_dlp import YoutubeDL
     from yt_dlp.extractor import gen_extractor_classes
+    from yt_dlp.networking import Request
     from yt_dlp.networking.impersonate import ImpersonateTarget
     from yt_dlp.postprocessor.embedthumbnail import EmbedThumbnailPP
     from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor, FFmpegThumbnailsConvertorPP
@@ -162,7 +164,7 @@ def _import() -> YtDlp:
         pass
     return YtDlp(
         version, _customised(YoutubeDL, gen_extractor_classes), EmbedThumbnailPP, FFmpegPostProcessor, FFmpegThumbnailsConvertorPP, PostProcessingError,
-        ImpersonateTarget, download_range_func, Popen, gen_extractor_classes,
+        ImpersonateTarget, download_range_func, Popen, Request, gen_extractor_classes,
     )
 
 

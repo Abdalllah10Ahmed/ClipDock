@@ -216,6 +216,11 @@ class VideoQuality:
     # A smaller H.264 stream at the same resolution, when there is one.
     smaller_format_id: str | None = None
     smaller_size_bytes: int | None = None
+    # The leanest stream that looks the same.  Clips are encoded again anyway,
+    # so for them only the time it takes to arrive counts.
+    lean_format_id: str = ""
+    # The sound that is added when the picture comes without any.
+    sound_id: str = ""
     # Shown instead of a resolution when the site does not state one.
     name: str = ""
     # HEVC, which Windows' own player cannot open without an add-on.
@@ -284,8 +289,13 @@ class VideoInfo:
     playlist_url: str = ""
     # Its place in a post that holds several videos but has only one address.
     entry_index: int = 0
-    # What the site needed before it answered: "impersonate", "sign_in".
+    # What the site needed before it answered, such as "impersonate" or
+    # "sign_in".  "quick" is a first look that leaves the sizes out.
     via: tuple[str, ...] = ()
+
+    @property
+    def rough(self) -> bool:
+        return "quick" in self.via
 
     @property
     def manual_subtitle_tracks(self) -> tuple[SubtitleTrackInfo, ...]:
@@ -364,6 +374,8 @@ class PlaylistDownloadRequest:
     subtitle_source: SubtitleSource = SubtitleSource.MANUAL
     subtitle_language: str = ""
     embed_cover: bool = True
+    # Folders with what an earlier try left behind.
+    pieces: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -388,6 +400,7 @@ class LinkDownloadRequest:
     subtitle_language: str = ""
     embed_cover: bool = True
     trim: Trim | None = None
+    pieces: tuple[str, ...] = ()
 
 
 AnyRequest = DownloadRequest | PlaylistDownloadRequest | LinkDownloadRequest
@@ -416,6 +429,11 @@ class ProgressEvent:
     item: ItemUpdate | None = None
     # Where the unfinished pieces are, so exactly those can be deleted later.
     work: str = ""
+    # Bytes that have arrived, and how many there will be.  0 is "not known".
+    done: int = 0
+    size: int = 0
+    # False while the size is an estimate.
+    exact: bool = True
 
 
 @dataclass(frozen=True)

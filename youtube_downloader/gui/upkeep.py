@@ -178,7 +178,7 @@ class Upkeep(QObject):
     def _switch_engine(self, then: Callable[[str], object] | None = None) -> None:
         """Use the new engine as soon as nothing depends on the old one."""
 
-        if self._downloads.running or self._is_reading():
+        if self._downloads.busy or self._is_reading():
             self.said.emit("engine", "The new download engine takes over when the current downloads are done.", "", None)
             QTimer.singleShot(1500, lambda: self._switch_engine(then))
             return
@@ -193,7 +193,7 @@ class Upkeep(QObject):
         self._run("engine-load", lambda progress, cancelled: ytdlp.reload(), done)
 
     def restore_engine(self) -> None:
-        if not self._downloads.running:
+        if not self._downloads.busy:
             ytdlp.reset()
             self.engine_status = "Using the built-in version"
             self.changed.emit()
@@ -223,7 +223,7 @@ class Upkeep(QObject):
     def remove_ffmpeg(self) -> bool:
         """Delete only the copy ClipDock installed itself."""
 
-        if self._downloads.running or installed_ffmpeg() is None:
+        if self._downloads.busy or installed_ffmpeg() is None:
             return False
         removed = clear_cached_ffmpeg()
         forget_discovery()

@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import re
 import threading
 import time
 import unittest
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from tests.support import FFMPEG, SiteIE, SiteTestCase, streams
+from tests.support import FFMPEG, SiteIE, SiteTestCase, ffmpeg, media_folder, streams
+from youtube_downloader.core import clips, history, staging
 from youtube_downloader.core import engine as engine_module
-from youtube_downloader.core import history, staging
 from youtube_downloader.core.engine import Engine
 from youtube_downloader.core.errors import AppError, CancelledError
 from youtube_downloader.core.models import (
@@ -150,7 +152,7 @@ class SavingTests(SiteTestCase):
                 self.assertRegex(streams(path), r"Duration: 00:00:0(1\.9|2\.0)")
 
     def test_a_clip_still_works_where_only_whole_files_are_given_out(self) -> None:
-        self.site.refuse_ffmpeg = True
+        self.site.parts = False
         for name, mode in (("one", DownloadMode.VIDEO), ("webm", DownloadMode.VIDEO), ("song", DownloadMode.AUDIO)):
             with self.subTest(name):
                 path = self.save(name, mode, trim=Trim(1.3, 3.3)).path
@@ -159,9 +161,18 @@ class SavingTests(SiteTestCase):
                 self.assertIn("Audio: mp3" if mode is DownloadMode.AUDIO else "Audio: aac", details)
         self.assertEqual(self.leftovers(), [])
 
+    def test_a_clip_that_cannot_be_fetched_is_cut_from_the_whole_file(self) -> None:
+        with mock.patch.object(clips, "save", side_effect=clips.NotCuttable("no")):
+            for name, mode in (("one", DownloadMode.VIDEO), ("webm", DownloadMode.VIDEO), ("song", DownloadMode.AUDIO)):
+                with self.subTest(name):
+                    details = streams(self.save(name, mode, trim=Trim(1.3, 3.3)).path)
+                    self.assertRegex(details, r"Duration: 00:00:0(1\.9|2\.0)")
+                    self.assertIn("Audio: mp3" if mode is DownloadMode.AUDIO else "Audio: aac", details)
+        self.assertEqual(self.leftovers(), [])
+
     def test_a_clip_that_lost_its_sound_is_made_another_way(self) -> None:
         # Fetching a part gives the picture alone; the whole file has both.
-        with mock.patch("youtube_downloader.core.formats.video_selector", side_effect=lambda *_, clip=False, **__: "v" if clip else "v+a"):
+        with mock.patch("youtube_downloader.core.formats.video_selector", side_effect=lambda *_, lean=False, **__: "v" if lean else "v+a"):
             path = self.save("one", trim=Trim(1, 3)).path
         self.assertIn("Audio: aac", streams(path))
         self.assertRegex(streams(path), r"Duration: 00:00:0(1\.9|2\.0)")
@@ -274,38 +285,209 @@ class NamingTests(SiteTestCase):
 
 
 class StoppingTests(SiteTestCase):
-    def test_a_stopped_download_keeps_its_pieces_and_continues(self) -> None:
-        self.site.delay = 0.05
+    def setUp(self) -> None:
+        super().setUp()
+        self.record = history.record_for(LinkDownloadRequest(site("long"), self.folder))
+        self.events: list = []
+
+    def stop_halfway(self, enough, request=None) -> float:
+        """Run a download until ``enough`` says so.  Returns how long stopping took."""
+
+        stop, asked = threading.Event(), [0.0]
+
+        def progress(event) -> None:
+            self.events.append(event)
+            if event.work and event.work not in self.record.pieces:
+                self.record.pieces.append(event.work)
+            if enough(event) and not stop.is_set():
+                asked[0] = time.monotonic()
+                stop.set()
+
+        with self.assertRaises(CancelledError):
+            self.engine.download(request or history.request_from(self.record), progress=progress, cancel_check=stop.is_set)
+        return time.monotonic() - asked[0]
+
+    def finish(self):
+        self.events = []
+        # Another engine, because the program may have been closed in between.
+        engine = Engine(ffmpeg_path=FFMPEG)
+        return engine.download(history.request_from(self.record), progress=self.events.append)
+
+    def test_a_stopped_download_goes_on_from_the_same_byte(self) -> None:
+        self.site.slice_time = 0.01
+        self.stop_halfway(lambda event: event.done > 1_500_000)
+        self.assertEqual(self.files(), [])
+        kept = staging.kept_bytes(Path(self.record.pieces[0]))
+        self.assertGreater(kept, 1_400_000)
+        self.site.slice_time, self.site.sent, SiteIE.reads = 0.0, Counter(), []
+        path = self.finish().path
+        size = sum((media_folder() / name).stat().st_size for name in ("long-picture.mp4", "long-sound.m4a"))
+        self.assertLess(sum(self.site.sent.values()), size - kept + 100_000, "bytes that were already there were fetched again")
+        self.assertRegex(streams(path), r"Duration: 00:00:(19\.9|20\.0)")
+        self.assertEqual(self.leftovers(), [])
+
+    def test_continuing_does_not_read_the_page_again(self) -> None:
+        self.site.slice_time = 0.01
+        self.stop_halfway(lambda event: event.done > 500_000)
+        SiteIE.reads = []
+        self.site.slice_time = 0.0
+        self.finish()
+        self.assertEqual(SiteIE.reads, [])
+
+    def test_links_that_expired_are_read_again_and_the_file_goes_on(self) -> None:
+        self.site.slice_time = 0.01
+        self.stop_halfway(lambda event: event.done > 1_500_000)
+        self.site.slice_time, self.site.sent, SiteIE.reads = 0.0, Counter(), []
+        self.site.refusals = {"/long-picture.mp4": [403, 1]}
+        self.finish()
+        self.assertEqual(SiteIE.reads, ["long"])
+        self.assertLess(self.site.sent["/long-picture.mp4"], (media_folder() / "long-picture.mp4").stat().st_size - 1_300_000)
+
+    def test_the_numbers_start_where_the_download_stopped(self) -> None:
+        self.site.slice_time = 0.01
+        self.stop_halfway(lambda event: event.done > 1_500_000)
+        size = sum((media_folder() / name).stat().st_size for name in ("long-picture.mp4", "long-sound.m4a"))
+        reported = [event for event in self.events if event.done]
+        self.assertTrue(all(event.size == size and event.exact for event in reported))
+        self.site.slice_time = 0.0
+        self.finish()
+        first = next(event for event in self.events if event.done)
+        self.assertGreater(first.done, 1_400_000)
+        self.assertAlmostEqual(first.percent, first.done / size * 100, delta=0.1)
+
+    def test_a_file_that_had_arrived_completely_can_be_continued(self) -> None:
+        # The last byte came in, and the pause came before the file was closed.
+        self.site.slice_time = 0.01
+        self.stop_halfway(lambda event: event.done > 500_000)
+        piece = next(Path(self.record.pieces[0]).glob("*.part"))
+        piece.write_bytes((media_folder() / "long-picture.mp4").read_bytes())
+        self.site.slice_time = 0.0
+        self.assertRegex(streams(self.finish().path), r"Duration: 00:00:(19\.9|20\.0)")
+
+    def test_a_site_that_cannot_continue_says_so_and_starts_again(self) -> None:
+        self.site.slice_time = 0.01
+        self.stop_halfway(lambda event: event.done > 1_500_000)
+        self.site.parts, self.site.slice_time = False, 0.0
+        self.assertRegex(streams(self.finish().path), r"Duration: 00:00:(19\.9|20\.0)")
+        self.assertIn("restarted", [event.phase for event in self.events])
+
+    def test_a_pause_is_quick(self) -> None:
+        self.site.slice_time = 0.05
+        self.assertLess(self.stop_halfway(lambda event: event.done > 300_000), 0.6)
+
+    def test_a_download_that_is_letting_go_can_be_continued_at_once(self) -> None:
+        self.site.slice_time = 0.05
+        stop, started = threading.Event(), threading.Event()
+
+        def progress(event) -> None:
+            if event.work and event.work not in self.record.pieces:
+                self.record.pieces.append(event.work)
+            if event.done:
+                started.set()
+
+        def first() -> None:
+            with self.assertRaises(CancelledError):
+                self.engine.download(history.request_from(self.record), progress=progress, cancel_check=stop.is_set)
+
+        thread = threading.Thread(target=first)
+        thread.start()
+        started.wait(20)
+        stop.set()
+        self.site.slice_time = 0.0
+        self.finish()
+        thread.join(20)
+        self.assertEqual(self.files(), ["Clip long.mp4"])
+
+    def test_cancelling_stops_ffmpeg_too(self) -> None:
+        self.site.slice_time = 0.05
+        request = LinkDownloadRequest(site("long"), self.folder, trim=Trim(3, 18))
+        self.assertLess(self.stop_halfway(lambda event: event.message == clips.SAVING and event.done > 300_000, request), 3, "FFmpeg kept running after the cancel")
+
+    def test_pieces_of_version_05_are_used(self) -> None:
+        loose = self.folder / staging.STAGING_DIRNAME
+        loose.mkdir(parents=True)
+        content = (media_folder() / "long-picture.mp4").read_bytes()
+        (loose / "Clip long.fv.mp4.part").write_bytes(content[:2_000_000])
+        self.finish()
+        self.assertLess(self.site.sent["/long-picture.mp4"], len(content) - 1_900_000)
+
+
+class ClipTests(SiteTestCase):
+    def clip(self, name: str, start: float, end: float | None, **choices):
+        return self.engine.download(LinkDownloadRequest(site(name), self.folder, trim=Trim(start, end), **choices))
+
+    def test_only_the_wanted_part_is_fetched(self) -> None:
+        # At the speed of an ordinary connection.  Over a very fast one a few
+        # megabytes too many cost nothing.
+        self.site.slice_time = 0.05
+        self.clip("long", 13, 15)
+        whole = (media_folder() / "long-picture.mp4").stat().st_size
+        self.assertLess(self.site.sent["/long-picture.mp4"], whole * 0.6)
+
+    def test_a_clip_from_a_list_of_pieces(self) -> None:
+        path = self.clip("list-of-pieces", 9.5, 12.5).path
+        self.assertRegex(streams(path), r"Duration: 00:00:0(2\.9|3\.0)")
+        self.assertIn("Audio: aac", streams(path))
+        fetched = {name for name in self.site.served if name.endswith(".ts")}
+        # The first two are only looked into, to learn what kind of video this is.
+        self.assertLessEqual(fetched, {f"/piece{number:02d}.ts" for number in (0, 1, 4, 5, 6, 7)})
+
+    def test_a_clip_from_separate_parts(self) -> None:
+        path = self.clip("parts", 9.5, 12.5).path
+        self.assertRegex(streams(path), r"Duration: 00:00:0(2\.9|3\.0)")
+        self.assertIn("Audio: aac", streams(path))
+        self.assertNotIn("/part09.m4s", self.site.served)
+
+    def test_a_clip_from_the_beginning_is_not_encoded_again(self) -> None:
+        with mock.patch.object(clips, "encoders", side_effect=AssertionError("encoded")):
+            path = self.clip("long", 0, 4).path
+        self.assertRegex(streams(path), r"Duration: 00:00:0(3\.9|4\.0)")
+
+    def test_a_clip_without_an_end_goes_to_the_end(self) -> None:
+        self.assertRegex(streams(self.clip("long", 17, None).path), r"Duration: 00:00:0(2\.9|3\.0)")
+
+    def test_a_clip_shows_exactly_the_asked_moment(self) -> None:
+        # The first picture of the clip has to be the one at that time.
+        path = self.clip("long", 7.4, 9).path
+        whole = media_folder() / "long.mp4"
+        likeness = ffmpeg("-i", str(path), "-ss", "7.4", "-i", str(whole), "-frames:v", "1", "-lavfi", "[0:v][1:v]ssim", "-f", "null", "-")
+        self.assertGreater(float(re.search(r"All:([\d.]+)", likeness)[1]), 0.9)
+
+    def test_a_paused_clip_keeps_what_arrived(self) -> None:
+        self.clip("long", 3, 18, quality=None)
+        everything = sum(self.site.sent.values())
+        self.site.slice_time = 0.02
+        record = history.record_for(LinkDownloadRequest(site("long"), self.folder, trim=Trim(3, 18)))
         stop = threading.Event()
 
         def progress(event) -> None:
-            if event.percent and event.percent > 1:
+            if event.work and event.work not in record.pieces:
+                record.pieces.append(event.work)
+            if event.done > 1_500_000:
                 stop.set()
 
-        request = LinkDownloadRequest(site("one"), self.folder)
         with self.assertRaises(CancelledError):
-            self.engine.download(request, progress=progress, cancel_check=stop.is_set)
-        self.assertEqual(self.files(), [])
-        self.assertTrue(self.leftovers())
-        self.engine.download(request)
-        self.assertEqual(self.files(), ["Clip one.mp4"])
+            self.engine.download(history.request_from(record), progress=progress, cancel_check=stop.is_set)
+        kept = staging.kept_bytes(Path(record.pieces[0]))
+        self.assertGreater(kept, 1_000_000)
+        self.site.slice_time, self.site.sent = 0.0, Counter()
+        path = self.engine.download(history.request_from(record)).path
+        self.assertRegex(streams(path), r"Duration: 00:00:(14\.9|15\.0)")
+        self.assertLess(sum(self.site.sent.values()), everything - kept + 700_000, "the clip was fetched from the start again")
         self.assertEqual(self.leftovers(), [])
 
-    def test_cancelling_stops_ffmpeg_too(self) -> None:
-        original = Engine._plan
+    def test_a_clip_reports_how_far_it_is(self) -> None:
+        self.site.slice_time = 0.05
+        seen = []
+        self.engine.download(LinkDownloadRequest(site("long"), self.folder, trim=Trim(3, 18)), progress=seen.append)
+        percents = [event.percent for event in seen if event.message == clips.SAVING and event.percent]
+        self.assertGreater(len(set(percents)), 3)
+        self.assertEqual(percents, sorted(percents))
+        self.assertTrue(any(event.done and event.size and not event.exact for event in seen))
 
-        def plan(self, request):
-            made = original(self, request)
-            # A twentieth of the normal speed: two minutes if nothing stops it.
-            made.options["external_downloader_args"]["ffmpeg_i"] += ["-readrate", "0.05"]
-            return made
-
-        stop = threading.Event()
-        threading.Timer(1.5, stop.set).start()
-        started = time.monotonic()
-        with mock.patch.object(Engine, "_plan", plan), self.assertRaises(CancelledError):
-            self.engine.download(LinkDownloadRequest(site("one"), self.folder, trim=Trim(0, 5.9)), cancel_check=stop.is_set)
-        self.assertLess(time.monotonic() - started, 20, "FFmpeg kept running after the cancel")
+    def test_a_broken_chip_falls_back_to_the_processor(self) -> None:
+        with mock.patch.object(clips, "_hardware", return_value=("-c:v", "no_such_encoder")):
+            self.assertIn("Video: h264", streams(self.clip("long", 3, 5).path))
 
 
 class PlaylistTests(SiteTestCase):

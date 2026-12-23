@@ -46,7 +46,7 @@ class MainWindow(frame.FramedWindow):
         store = store or History()
         self.downloads = Downloads(self.engine, store, self.preferences.number(settings.PARALLEL, 3, 1, 6))
         self.composer = Composer(self.engine, self.preferences)
-        self.upkeep = Upkeep(self.preferences, self.downloads, lambda: self.composer.is_reading)
+        self.upkeep = Upkeep(self.preferences, self.downloads, lambda: self.composer.is_busy)
         self.list = DownloadList(self.downloads)
         self.settings_page = SettingsPage(self.preferences, self.upkeep)
         self._leaving = False

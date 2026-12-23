@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import http.server
 import os
+import re
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
+from collections import Counter
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
@@ -22,10 +25,11 @@ from youtube_downloader.core.binaries import find_ffmpeg
 
 FFMPEG = find_ffmpeg()
 VTT = "WEBVTT\n\n00:00.000 --> 00:01.000\nhello\n"
+LONG = 20  # seconds of the longer test video
 
 
-def ffmpeg(*arguments: str) -> str:
-    done = subprocess.run([str(FFMPEG), "-hide_banner", "-y", *arguments], capture_output=True, text=True, encoding="utf-8", errors="replace")
+def ffmpeg(*arguments: str, folder: Path | None = None) -> str:
+    done = subprocess.run([str(FFMPEG), "-hide_banner", "-y", *arguments], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=folder)
     return done.stderr
 
 
@@ -49,6 +53,16 @@ def media_folder() -> Path:
     ffmpeg(*picture, *sound, "-c:v", "libvpx", "-c:a", "libvorbis", "-shortest", str(folder / "full.webm"))
     for name in ("cover.jpg", "cover.png"):
         ffmpeg("-f", "lavfi", "-i", "color=c=red:size=320x180", "-frames:v", "1", str(folder / name))
+    # Something of a few megabytes, in the shapes that sites hand out.
+    noise = ["-f", "lavfi", "-i", f"testsrc2=duration={LONG}:size=640x360:rate=25,noise=alls=30:allf=t"]
+    tone = ["-f", "lavfi", "-i", f"sine=frequency=440:duration={LONG}"]
+    ffmpeg(*noise, *tone, "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "2M", "-g", "50", "-c:a", "aac", "-shortest", str(folder / "long.mp4"))
+    whole = ["-i", str(folder / "long.mp4")]
+    ffmpeg(*whole, "-map", "0:v", "-c", "copy", str(folder / "long-picture.mp4"))
+    ffmpeg(*whole, "-map", "0:a", "-c", "copy", str(folder / "long-sound.m4a"))
+    pieces = ["-c", "copy", "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "vod"]
+    ffmpeg(*whole, *pieces, "-hls_segment_filename", "piece%02d.ts", "long.m3u8", folder=folder)
+    ffmpeg(*whole, "-map", "0:v", *pieces, "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "start.mp4", "-hls_segment_filename", "part%02d.m4s", "parts.m3u8", folder=folder)
     return folder
 
 
@@ -60,17 +74,17 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
     instead: dict[str, str] = {}
     delay = 0.0
     served: list[str] = []
-    refuse_ffmpeg = False
+    # Bytes sent of every file.
+    sent: Counter[str] = Counter()
+    # Whether a part of a file can be asked for, and how long a slice takes.
+    parts = True
+    slice_time = 0.0
     browsers_only = False
 
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
         if self.browsers_only and not self.headers.get("sec-ch-ua"):
             self.send_error(406)
-            return
-        if self.refuse_ffmpeg and self.headers.get("Icy-MetaData"):
-            # Only FFmpeg sends that header.
-            self.send_error(403)
             return
         refusal = self.refusals.get(path)
         if refusal and refusal[1] > 0:
@@ -82,7 +96,31 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
             threading.Event().wait(self.delay)
         if path in self.instead:
             self.path = f"/{self.instead[path]}"
-        super().do_GET()
+        file = Path(self.translate_path(self.path))
+        if not file.is_file():
+            self.send_error(404)
+            return
+        content = file.read_bytes()
+        asked = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "") if self.parts else None
+        start = int(asked[1]) if asked else 0
+        end = min(len(content), int(asked[2]) + 1) if asked and asked[2] else len(content)
+        if start >= len(content):
+            self.send_error(416)
+            return
+        self.send_response(206 if asked else 200)
+        self.send_header("Content-Type", self.guess_type(str(file)))
+        self.send_header("Content-Length", str(end - start))
+        if asked:
+            self.send_header("Content-Range", f"bytes {start}-{end - 1}/{len(content)}")
+        self.end_headers()
+        try:
+            for place in range(start, end, 32768):
+                self.wfile.write(content[place : min(end, place + 32768)])
+                self.sent[path] += min(end, place + 32768) - place
+                if self.slice_time:
+                    time.sleep(self.slice_time)
+        except OSError:
+            pass  # the download was stopped
 
     def log_message(self, *_: object) -> None:
         pass
@@ -133,11 +171,15 @@ class SiteIE(InfoExtractor):
             "plain": [file("0", "full.mp4")],
             "dubbed": [file("v", "silent.mp4", **video), file("a", "sound.m4a", language="en", **sound), file("dub", "dub.m4a", language="es", **{**sound, "abr": 64})],
             "nosound": [file("silent", "silent.mp4", **video), file("hd", "full.mp4", height=180)],
+            "long": [file("v", "long-picture.mp4", filesize=(media_folder() / "long-picture.mp4").stat().st_size, **video), file("a", "long-sound.m4a", filesize=(media_folder() / "long-sound.m4a").stat().st_size, **sound)],
+            "longsong": [file("a", "long-sound.m4a", **sound)],
+            "list-of-pieces": [{**file("hls", "long.m3u8", height=360, width=640, vcodec="avc1", acodec="mp4a.40.2"), "ext": "mp4", "protocol": "m3u8_native"}],
+            "parts": [{**file("dash", "start.mp4", height=360, width=640, vcodec="avc1", acodec="none"), "protocol": "http_dash_segments", "fragment_base_url": f"{self.base}/", "fragments": [{"path": "start.mp4"}, *({"path": f"part{number:02d}.m4s", "duration": 2.0} for number in range(LONG // 2))]}, file("a", "long-sound.m4a", **sound)],
         }
         return {
             "id": name,
             "title": self.titles.get(name, f"Clip {name}"),
-            "duration": 6,
+            "duration": LONG if name.startswith("long") or name in {"list-of-pieces", "parts"} else 6,
             "uploader": "Tester",
             "formats": shapes.get(name, [file("v", "silent.mp4", **video), file("a", "sound.m4a", **sound)]),
             "thumbnails": [{"url": f"{self.base}/cover.jpg", "width": 320, "height": 180}],
@@ -161,8 +203,8 @@ class SiteTestCase(unittest.TestCase):
         source = media_folder()
         for code in ("de", "en", "fr"):
             (source / f"{code}.vtt").write_text(VTT, encoding="utf-8")
-        _Handler.refusals, _Handler.instead, _Handler.served, _Handler.delay = {}, {}, [], 0.0
-        _Handler.refuse_ffmpeg, _Handler.browsers_only, _Handler.refusal_text = False, False, "Refused"
+        _Handler.refusals, _Handler.instead, _Handler.served, _Handler.sent, _Handler.delay = {}, {}, [], Counter(), 0.0
+        _Handler.parts, _Handler.slice_time, _Handler.browsers_only, _Handler.refusal_text = True, 0.0, False, "Refused"
         self.site = _Handler
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: _Handler(*args, directory=str(source)))
         threading.Thread(target=server.serve_forever, daemon=True).start()

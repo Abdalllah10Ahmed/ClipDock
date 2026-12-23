@@ -8,9 +8,9 @@ from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from ..core import history, staging
+from ..core import history
 from ..core.errors import ACTION_INSTALL_FFMPEG, ACTION_RETRY, ACTION_SIGN_IN, ACTION_UPDATE_ENGINE
-from ..core.history import CANCELLED, COMPLETE, FAILED, INTERRUPTED, PARTIAL, PAUSED, QUEUED, RUNNING
+from ..core.history import CANCELLED, COMPLETE, FAILED, INTERRUPTED, PARTIAL, PAUSED, QUEUED, RUNNING, Record
 from ..core.models import format_duration, format_size
 from . import pictures
 from .downloads import Downloads, Job
@@ -42,24 +42,32 @@ def _size_on_disk(paths: list[Path]) -> int:
     return total
 
 
+def progress_text(record: Record) -> list[str]:
+    """How far a download is, such as "43%" and "120 MB of 280 MB"."""
+
+    percent = f"{record.percent:.0f}%" if record.percent else ""
+    size = f" of {'' if record.exact else 'about '}{format_size(record.size)}" if record.size > record.done else ""
+    arrived = f"{format_size(record.done)}{size}" if record.done else ""
+    if record.mode == "playlist":
+        # The bytes are those of one video, the percentage is for all of them.
+        return [part for part in (arrived if record.state == RUNNING else percent,) if part]
+    return [part for part in (percent, arrived) if part]
+
+
 def status_text(job: Job) -> str:
     """The second line of a card."""
 
     record = job.record
     where = [part for part in (record.site, record.detail) if part]
     if job.state == RUNNING:
-        parts = [*where]
-        if job.percent and job.message.startswith("Downloading"):
-            parts.append(f"{job.percent:.0f}%")
-        elif job.message:
-            parts.append(job.message)
-        return " \u00b7 ".join([*parts, *(part for part in (job.speed, job.eta) if part)])
+        again = "started again, this site cannot continue" if job.restarted else ""
+        message = "" if job.message == "Downloading" and record.percent else job.message
+        return " \u00b7 ".join(part for part in (*where, message, *progress_text(record), job.speed, job.eta, again) if part)
     if job.state == QUEUED:
-        return " \u00b7 ".join([*where, "Waiting"])
+        return " \u00b7 ".join([*where, "Waiting", *progress_text(record)])
     if job.state in {PAUSED, INTERRUPTED}:
-        kept = sum(staging.kept_bytes(Path(folder)) for folder in record.pieces)
-        saved = f"{len(record.files)} of {record.total} saved" if record.mode == "playlist" else (f"{format_size(kept)} kept" if kept else "")
-        return " \u00b7 ".join(part for part in (*where, "Paused" if job.state == PAUSED else "Stopped when ClipDock closed", saved) if part)
+        saved = f"{len(record.files)} of {record.total} saved" if record.mode == "playlist" else ""
+        return " \u00b7 ".join(part for part in (*where, "Paused" if job.state == PAUSED else "Stopped when ClipDock closed", saved, *progress_text(record)) if part)
     if job.state == CANCELLED:
         return " \u00b7 ".join([*where, "Cancelled"])
     if job.state == PARTIAL and record.mode == "playlist":
@@ -140,13 +148,12 @@ class JobCard(QFrame, Themed):
         self.status.setText(status_text(job))
         set_role(self.status, "danger" if state == FAILED else "muted")
         self.picture.set_badge(format_duration(record.duration) if record.mode != "playlist" else f"{record.total}")
-        self.bar.setVisible(state in {RUNNING, QUEUED, PAUSED})
-        self.bar.set_percent(0.0 if state == QUEUED else job.percent, quiet=state == PAUSED)
-        working = state == RUNNING and not job.stopping
+        paused = state in {PAUSED, INTERRUPTED}
+        self.bar.setVisible(state in {RUNNING, QUEUED} or paused and bool(record.percent))
+        # The moving bar is for work whose end nobody knows.
+        self.bar.set_percent(record.percent or (None if state == RUNNING else 0.0), quiet=paused)
         self.pause.setVisible(state == RUNNING)
-        self.pause.setEnabled(working)
         self.stop.setVisible(state in {RUNNING, QUEUED})
-        self.stop.setEnabled(state == QUEUED or working)
         self.resume.setVisible(state in {PAUSED, INTERRUPTED})
         exists = bool(record.files) and state not in {RUNNING, QUEUED}
         self.play.setVisible(exists and record.mode != "playlist" and record.mode != "subtitles")

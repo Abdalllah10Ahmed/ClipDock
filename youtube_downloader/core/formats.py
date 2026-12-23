@@ -107,6 +107,12 @@ def is_watermarked(fmt: dict[str, Any]) -> bool:
     return "watermark" in text and not any(marker in text for marker in _CLEAN)
 
 
+def _looks_right(fmt: dict[str, Any]) -> bool:
+    """HDR looks grey on ordinary screens, which is most of them."""
+
+    return str(fmt.get("dynamic_range") or "SDR") == "SDR"
+
+
 def _playability(fmt: dict[str, Any]) -> int:
     """2 plays anywhere, 1 on current systems, 0 needs an add-on in Windows."""
 
@@ -116,13 +122,30 @@ def _playability(fmt: dict[str, Any]) -> int:
     return 1 if codec_family_of(vcodec) in {VideoCodecFamily.VP9, VideoCodecFamily.AV1} else 2
 
 
-def _best_audio_size(formats: list[dict[str, Any]], duration: float | None) -> int | None:
-    sizes = [
-        ((str(fmt.get("ext")) == "m4a", number(fmt.get("abr") or fmt.get("tbr")) or 0.0), size)
-        for fmt in formats
-        if not carries_video(fmt) and carries_audio(fmt) and (size := size_of(fmt, duration))
-    ]
-    return max(sizes)[1] if sizes else None
+def _sound_rank(fmt: dict[str, Any]) -> tuple[Any, ...]:
+    """Which sound to prefer: the original language, stereo AAC, then the best.
+
+    Surround sound needs a codec that many players, and new Windows, do not have.
+    """
+
+    kind, acodec = f"{fmt.get('format_id')} {fmt.get('format_note')}".lower(), _codec(fmt, "acodec")
+    preference = fmt.get("language_preference")
+    return (
+        preference if isinstance(preference, (int, float)) else -1, "drc" not in kind, (number(fmt.get("audio_channels")) or 2) <= 2,
+        str(fmt.get("ext")) in {"m4a", "mp4"} and (not acodec or acodec.startswith(("mp4a", "aac"))),
+        number(fmt.get("quality")) or 0.0, number(fmt.get("abr") or fmt.get("tbr")) or 0.0,
+    )
+
+
+def _sounds(formats: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [fmt for fmt in formats if isinstance(fmt, dict) and fmt.get("format_id") and not carries_video(fmt) and carries_audio(fmt) and not is_storyboard(fmt)]
+
+
+def best_sound(formats: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The sound that belongs to a video whose picture comes on its own."""
+
+    # yt-dlp lists the better ones last, which settles a draw.
+    return max(enumerate(_sounds(formats)), key=lambda item: (_sound_rank(item[1]), item[0]), default=(0, None))[1]
 
 
 def build_qualities(formats: list[dict[str, Any]], duration: float | None = None) -> list[VideoQuality]:
@@ -134,7 +157,8 @@ def build_qualities(formats: list[dict[str, Any]], duration: float | None = None
     videos = [fmt for fmt in formats if carries_video(fmt)]
     if not any(carries_audio(fmt) and not carries_video(fmt) for fmt in formats) and any(carries_audio(fmt) for fmt in videos):
         formats = [fmt for fmt in videos if carries_audio(fmt)]
-    audio_size = _best_audio_size(formats, duration)
+    sound = best_sound(formats)
+    audio_size = size_of(sound, duration) if sound else None
     groups: dict[tuple[int, float], list[tuple[int, dict[str, Any]]]] = {}
     for position, fmt in enumerate(formats):
         if carries_video(fmt):
@@ -154,7 +178,7 @@ def build_qualities(formats: list[dict[str, Any]], duration: float | None = None
     def rank(entry: tuple[int, dict[str, Any]]) -> tuple[Any, ...]:
         position, fmt = entry
         return (
-            not is_watermarked(fmt), _playability(fmt), number(fmt.get("quality")) or -1.0,
+            not is_watermarked(fmt), _looks_right(fmt), _playability(fmt), number(fmt.get("quality")) or -1.0,
             number(fmt.get("tbr") or fmt.get("vbr")) or 0.0, size_of(fmt, None) or 0, carries_audio(fmt), position,
         )
 
@@ -174,6 +198,8 @@ def build_qualities(formats: list[dict[str, Any]], duration: float | None = None
             name=name or ("" if height else "Original quality"),
             needs_addon=_playability(best) == 0,
             portrait=is_portrait(best),
+            lean_format_id=_leanest(best, [fmt for _, fmt in group], duration),
+            sound_id="" if carries_audio(best) or sound is None else str(sound["format_id"]),
         )
         leaner = [
             (size, str(fmt["format_id"]))
@@ -191,6 +217,20 @@ def build_qualities(formats: list[dict[str, Any]], duration: float | None = None
             quality = replace(quality, smaller_format_id=format_id, smaller_size_bytes=size)
         result.append(quality)
     return sorted(result, key=lambda item: item.sort_key, reverse=True)
+
+
+def _leanest(best: dict[str, Any], group: list[dict[str, Any]], duration: float | None) -> str:
+    """The newer codecs need half the bytes for the same picture."""
+
+    size = size_of(best, duration)
+    rivals = [
+        (weight, str(fmt["format_id"]))
+        for fmt in group
+        if codec_family_of(_codec(fmt, "vcodec")) in {VideoCodecFamily.VP9, VideoCodecFamily.AV1}
+        and _looks_right(fmt) and carries_audio(fmt) == carries_audio(best) and not is_watermarked(fmt)
+        and (weight := size_of(fmt, duration)) and size and weight < size * 0.8
+    ]
+    return min(rivals)[1] if rivals else ""
 
 
 def nearest_quality(qualities: tuple[VideoQuality, ...], target: PlaylistQuality) -> VideoQuality | None:
@@ -222,9 +262,7 @@ def audio_tracks(formats: list[dict[str, Any]]) -> tuple[AudioTrackInfo, ...]:
     """Audio-only streams, one per language, best quality of each."""
 
     best: dict[str, AudioTrackInfo] = {}
-    for fmt in formats:
-        if not isinstance(fmt, dict) or carries_video(fmt) or not carries_audio(fmt) or is_storyboard(fmt):
-            continue
+    for fmt in sorted(reversed(_sounds(formats)), key=_sound_rank, reverse=True):
         language = str(fmt.get("language") or "").strip()
         note = str(fmt.get("format_note") or "").strip()
         track = AudioTrackInfo(
@@ -237,9 +275,7 @@ def audio_tracks(formats: list[dict[str, Any]]) -> tuple[AudioTrackInfo, ...]:
             acodec=_codec(fmt, "acodec"),
             filesize=size_of(fmt, None),
         )
-        current = best.get(language)
-        if track.format_id and (current is None or (track.ext == "m4a", track.abr or 0) > (current.ext == "m4a", current.abr or 0)):
-            best[language] = track
+        best.setdefault(language, track)
     return tuple(sorted(best.values(), key=lambda track: (not track.language_code, track.language_code)))
 
 
@@ -256,29 +292,30 @@ def largest_thumbnail(raw: dict[str, Any]) -> str | None:
     return str(max(enumerate(thumbnails), key=rank)[1]["url"])
 
 
-def video_selector(quality: VideoQuality, preference: StreamPreference, *, audio_track: str = "", keep_original: bool = True, clip: bool = False) -> str:
+def sound_selector(track: str = "", sound: str = "") -> str:
+    """The same for sound alone."""
+
+    return "/".join(dict.fromkeys(part for part in (track, sound, "ba[ext=m4a][audio_channels<=?2]", "ba[ext=m4a]", "ba", "b") if part))
+
+
+def video_selector(quality: VideoQuality, preference: StreamPreference, *, audio_track: str = "", keep_original: bool = True, lean: bool = False) -> str:
     """The yt-dlp format expression for one video.
 
     The last part is a safety net: format numbers can change between reading
     the page and saving the file, and the same height is what was asked for.
     """
 
-    chosen = quality.for_preference(preference)
+    chosen = lean and quality.lean_format_id or quality.for_preference(preference)
     limit = f"[{'width' if quality.portrait else 'height'}<={quality.height}]" if quality.height else ""
     net = f"bv*{limit}+ba/b{limit}/b"
-    if clip and not quality.has_audio and not audio_track:
-        # Clips are fetched by FFmpeg, which cannot tell the streams of a DASH
-        # manifest apart, so the same picture is taken from elsewhere.
-        direct = "[protocol!*=dash]"
-        net = f"bv*{limit}{direct}+ba{direct}/b{limit}{direct}/{net}"
-        return f"{chosen}{direct}+ba[ext=m4a]{direct}/{chosen}{direct}+ba{direct}/{net}"
+    sounds = [sound for sound in (quality.sound_id, "ba[ext=m4a][audio_channels<=?2]", "ba[ext=m4a]", "ba") if sound]
     if audio_track and keep_original and not quality.has_audio:
         # Two sound tracks need this grouped form; yt-dlp drops the second one
         # from a plain "video+first+second".
-        both = f"({chosen}+ba[ext=m4a])+({chosen}+{audio_track})/({chosen}+ba)+({chosen}+{audio_track})"
+        both = "/".join(f"({chosen}+{sound})+({chosen}+{audio_track})" for sound in sounds)
         return f"{both}/{chosen}+{audio_track}/{chosen}+ba/{net}"
     if audio_track:
         return f"{chosen}+{audio_track}/{chosen}+ba/{chosen}/{net}"
     if quality.has_audio:
         return f"{chosen}/{net}"
-    return f"{chosen}+ba[ext=m4a]/{chosen}+ba/{chosen}/{net}"
+    return "/".join([*(f"{chosen}+{sound}" for sound in sounds), chosen, net])

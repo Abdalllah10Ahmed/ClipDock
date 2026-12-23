@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,13 +24,12 @@ class Job:
 
     record: Record
     request: AnyRequest | None = None
-    percent: float | None = 0.0
     message: str = ""
     speed: str = ""
     eta: str = ""
+    # The site could not go on where an earlier try stopped.
+    restarted: bool = False
     task: Task | None = None
-    # What a stop that has been asked for should turn into.
-    stopping: str = ""
 
     @property
     def state(self) -> str:
@@ -55,6 +55,9 @@ class Downloads(QObject):
         self._at_once = at_once
         self.jobs: dict[str, Job] = {record.id: Job(record) for record in store.records}
         self._closing = False
+        # Tasks that were told to stop.  Their cards say so at once; the work
+        # itself needs a moment more to let go of its files.
+        self._leaving: dict[Task, Job] = {}
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(400)
@@ -68,6 +71,12 @@ class Downloads(QObject):
     @property
     def running(self) -> list[Job]:
         return [job for job in self.jobs.values() if job.task is not None]
+
+    @property
+    def busy(self) -> bool:
+        """Whether any work is still going on, also of downloads that were just paused."""
+
+        return bool(self.running or self._leaving)
 
     @property
     def active(self) -> list[Job]:
@@ -113,10 +122,13 @@ class Downloads(QObject):
         job = self.jobs.get(job_id)
         if job is None or job.task is not None or job.active:
             return
-        job.request = history.request_from(job.record)
-        job.record.reason = job.record.action = job.record.finished = ""
-        job.record.items = [item for item in job.record.items if item.get("state") == history.SAVED_ITEM and item.get("path") and Path(item["path"]).exists()]
-        job.percent, job.message, job.record.state = 0.0, "Waiting", QUEUED
+        record = job.record
+        job.request = history.request_from(record)
+        record.reason = record.action = record.finished = ""
+        record.items = [item for item in record.items if item.get("state") == history.SAVED_ITEM and item.get("path") and Path(item["path"]).exists()]
+        if not any(Path(folder).is_dir() for folder in record.pieces) and not record.files:
+            record.percent, record.done, record.size = 0.0, 0, 0
+        job.message, record.state = "Waiting", QUEUED
         self._changed(job)
         self._start_waiting()
 
@@ -126,8 +138,8 @@ class Downloads(QObject):
         job = self.jobs.get(job_id)
         if job is None or job.active or job.task is not None:
             return
-        self._discard_pieces(job)
         del self.jobs[job_id]
+        self._discard_pieces(job)
         self._store.records = [record for record in self._store.records if record.id != job_id]
         self.removed.emit(job_id)
         self.counts_changed.emit()
@@ -143,7 +155,8 @@ class Downloads(QObject):
         self._closing = True
         for job in self.active:
             self._stop(job.record.id, INTERRUPTED)
-        stopped = all([job.task.wait(seconds) for job in self.running if job.task])
+        deadline = time.monotonic() + seconds
+        stopped = all([task.wait(max(0.0, deadline - time.monotonic())) for task in list(self._leaving)])
         for job in self.active:
             job.record.state, job.record.reason = INTERRUPTED, "ClipDock closed before it finished"
         self.save()
@@ -170,33 +183,48 @@ class Downloads(QObject):
 
     def _start(self, job: Job) -> None:
         request = job.request or history.request_from(job.record)
-        job.record.state, job.record.started, job.message, job.percent, job.stopping = RUNNING, history.now(), "Starting", None, ""
-        job.task = Task(lambda progress, cancelled: self._engine.download(request, progress=progress, cancel_check=cancelled))
-        job.task.progress.connect(lambda event, job=job: self._on_progress(job, event))
-        job.task.done.connect(lambda result, job=job: self._on_done(job, result))
-        job.task.failed.connect(lambda error, job=job: self._on_failed(job, error))
-        job.task.finished.connect(lambda job=job: self._on_finished(job))
+        job.record.state, job.record.started, job.message, job.restarted = RUNNING, history.now(), "Starting", False
+        task = job.task = Task(lambda progress, cancelled: self._engine.download(request, progress=progress, cancel_check=cancelled))
+        # Once a card has let go of its task, what that task still says is not
+        # about the card any more.
+        task.progress.connect(lambda event: self._on_progress(job, event) if job.task is task else self._note_pieces(job, event))
+        task.done.connect(lambda result: self._on_done(job, task, result))
+        task.failed.connect(lambda error: job.task is task and self._on_failed(job, error))
+        task.finished.connect(lambda: self._on_finished(job, task))
         self._changed(job)
-        job.task.start()
+        task.start()
 
     def _stop(self, job_id: str, state: str) -> None:
         job = self.jobs.get(job_id)
         if job is None:
             return
         if job.task is not None:
-            job.stopping = state
-            job.message = "Pausing" if state == PAUSED else "Stopping"
+            self._let_go(job)
+            job.record.reason = "ClipDock closed before it finished" if state == INTERRUPTED else ""
+        elif not (job.state == QUEUED or (state == CANCELLED and job.state in {PAUSED, INTERRUPTED, FAILED})):
+            return
+        job.record.state = state
+        if state == CANCELLED:
+            self._discard_pieces(job)
+        self._changed(job)
+        self._start_waiting()
+
+    def _let_go(self, job: Job) -> None:
+        """Tell a task to stop, without waiting for it."""
+
+        if job.task is not None:
             job.task.cancel()
-            self._changed(job, save=False)
-        elif job.state == QUEUED or (state == CANCELLED and job.state in {PAUSED, INTERRUPTED, FAILED}):
-            job.record.state = state
-            if state == CANCELLED:
-                self._discard_pieces(job)
-            self._changed(job)
+            self._leaving[job.task] = job
+        job.task, job.request = None, None
+        job.message = job.speed = job.eta = ""
+        job.record.finished = history.now()
+
+    @staticmethod
+    def _note_pieces(job: Job, event: ProgressEvent) -> None:
+        if event.work and event.work not in job.record.pieces:
+            job.record.pieces.append(event.work)
 
     def _on_progress(self, job: Job, event: ProgressEvent) -> None:
-        if job.stopping:
-            return
         record = job.record
         if event.info is not None:
             # A link from a batch has been read, so it has a name now.
@@ -205,20 +233,25 @@ class Downloads(QObject):
             record.duration = getattr(info, "duration", None)
             if isinstance(info, PlaylistInfo):
                 record.total = len(info.selectable_videos)
-        if event.work and event.work not in record.pieces:
-            record.pieces.append(event.work)
+        self._note_pieces(job, event)
         if event.item is not None and event.item.state != "running":
             item = event.item
             record.note_item(item.video_id, item.title, item.state, item.path, item.reason)
             self._save_timer.start()
-        if event.percent is not None and event.percent >= (job.percent or 0):
-            job.percent = event.percent
-        elif event.phase in {"waiting", "reading"}:
-            job.percent = job.percent or None
+        if event.phase == "restarted":
+            record.percent, record.done = 0.0, 0
+            job.restarted = True
+        elif event.percent is not None:
+            record.percent = max(record.percent, event.percent)
+        if event.done:
+            record.done, record.size, record.exact = event.done, event.size, event.exact
         job.message, job.speed, job.eta = event.message, event.speed or "", event.eta or ""
         self._changed(job, save=False)
 
-    def _on_done(self, job: Job, result: DownloadResult | PlaylistDownloadResult) -> None:
+    def _on_done(self, job: Job, task: Task, result: DownloadResult | PlaylistDownloadResult) -> None:
+        if job.task is not task:
+            # Stopped a moment too late: the file is there, so that is what counts.
+            self._let_go(job)
         record = job.record
         if isinstance(result, PlaylistDownloadResult):
             record.state = PARTIAL if record.failures else COMPLETE
@@ -228,34 +261,39 @@ class Downloads(QObject):
                 record.note_item("", record.title, history.SAVED_ITEM, path)
             record.state = PARTIAL if result.warning else COMPLETE
             record.reason = result.warning
-        job.percent = 100.0
+        record.percent = 100.0
 
     def _on_failed(self, job: Job, error: AppError) -> None:
         record = job.record
         if isinstance(error, CancelledError):
-            record.state = job.stopping or PAUSED
-            record.reason = "ClipDock closed before it finished" if record.state == INTERRUPTED else ""
+            record.state = PAUSED
             return
         record.state = PARTIAL if record.files else FAILED
         record.reason, record.action = error.message, error.action
 
-    def _on_finished(self, job: Job) -> None:
-        job.task, job.request = None, None
-        job.message = job.speed = job.eta = job.stopping = ""
-        job.record.finished = history.now()
-        if job.state == CANCELLED:
+    def _on_finished(self, job: Job, task: Task) -> None:
+        self._leaving.pop(task, None)
+        if job.task is task:
+            job.task, job.request = None, None
+            job.message = job.speed = job.eta = ""
+            job.record.finished = history.now()
+        known = job.record.id in self.jobs
+        if job.task is None and (job.state in {CANCELLED, COMPLETE} or not known):
             self._discard_pieces(job)
-        self._changed(job)
+        if known:
+            self._changed(job)
         if self._closing:
             return
         self._start_waiting()
-        if not self.active:
+        if not self.active and not self.busy:
             self.save()
             self.idle.emit()
 
     def _discard_pieces(self, job: Job) -> None:
         """Delete what arrived of a download that will not go on."""
 
+        if job in self._leaving.values():
+            return  # once it has let go of the files
         in_use = {folder for other in self.jobs.values() if other is not job and other.state != COMPLETE for folder in other.record.pieces}
         for folder in job.record.pieces:
             if folder not in in_use:

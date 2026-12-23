@@ -80,6 +80,12 @@ class Record:
     total: int = 1
     # Folders that hold what has arrived of an unfinished download.
     pieces: list[str] = field(default_factory=list)
+    # How far it got: percent, bytes that are here, and bytes there will be.
+    percent: float = 0.0
+    done: int = 0
+    size: int = 0
+    # False while the size is an estimate.
+    exact: bool = True
     request: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -186,6 +192,7 @@ def request_from(record: Record) -> AnyRequest:
         "subtitle_source": _enum(SubtitleSource, stored.get("subtitle_source"), SubtitleSource.MANUAL),
         "subtitle_language": str(stored.get("subtitle_language") or ""),
         "embed_cover": bool(stored.get("embed_cover", True)),
+        "pieces": tuple(record.pieces),
     }
     if record.mode == DownloadMode.PLAYLIST.value and stored.get("videos"):
         videos = tuple(
@@ -261,6 +268,7 @@ def _load_one(entry: Any) -> list[Record]:
     if not isinstance(record.items, list) or not isinstance(record.request, dict):
         return []
     record.items = [item for item in record.items if isinstance(item, dict)]
+    record.percent, record.done, record.size = float(record.percent or 0), int(record.done or 0), int(record.size or 0)
     return [record]
 
 
