@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -277,7 +278,10 @@ class History:
             _LOGGER.warning("history_unreadable category=%s", type(error).__name__)
             self._keep_damaged_copy()
             document = []
-        for entry in document if isinstance(document, list) else []:
+        entries = document if isinstance(document, list) else []
+        if any(isinstance(entry, dict) and "id" not in entry for entry in entries):
+            self._keep_old_copy()
+        for entry in entries:
             try:
                 self.records.extend(_load_one(entry))
             except (TypeError, ValueError, KeyError, AttributeError):
@@ -285,6 +289,16 @@ class History:
         for record in self.records:
             if record.state in ACTIVE_STATES:
                 record.state, record.reason = INTERRUPTED, "ClipDock closed before it finished"
+
+    def _keep_old_copy(self) -> None:
+        """Version 0.5 cannot read the new list, so going back needs the old one."""
+
+        copy = self._path.with_suffix(".0.5.json")
+        try:
+            if not copy.exists():
+                shutil.copyfile(self._path, copy)
+        except OSError as error:
+            _LOGGER.warning("history_copy_failed category=%s", type(error).__name__)
 
     def _keep_damaged_copy(self) -> None:
         try:

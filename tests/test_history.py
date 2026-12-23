@@ -91,6 +91,18 @@ class StorageTests(unittest.TestCase):
         self.assertEqual((song.state, song.mode, song.files), ("complete", "audio", [Path("C:/Music/Song.mp3")]))
         self.assertEqual((missing.state, missing.reason, request_from(missing).audio_bitrate), ("failed", "gone", 192))
 
+    def test_the_old_list_is_kept_for_going_back(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path, copy = Path(folder) / "history.json", Path(folder) / "history.0.5.json"
+            path.write_text(json.dumps(OLD_FILE), encoding="utf-8")
+            History(path).save()
+            self.assertEqual(json.loads(copy.read_text(encoding="utf-8")), OLD_FILE)
+            self.assertNotEqual(json.loads(path.read_text(encoding="utf-8")), OLD_FILE)
+            # The new list is not mistaken for an old one later on.
+            copy.unlink()
+            History(path).save()
+            self.assertFalse(copy.exists())
+
     def test_a_damaged_file_is_set_aside_not_overwritten(self) -> None:
         self.path.write_text('[{"id": "1", "title"', encoding="utf-8")
         store = History(self.path)

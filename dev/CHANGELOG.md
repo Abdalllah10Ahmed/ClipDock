@@ -4,7 +4,7 @@ The version number lives in `youtube_downloader/__init__.py`. Releases and their
 
 ## [0.6.0] - not released yet
 
-A new window, a new engine underneath it, and a lot less code. History and settings from 0.5 are kept.
+A new window, a new engine underneath it, and a lot less code. History and settings from 0.5 are kept. The old list stays beside the new one as `history.0.5.json`, since 0.5 cannot read the new one.
 
 ### New
 
