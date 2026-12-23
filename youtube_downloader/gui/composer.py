@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from ..core.models import (
     PlaylistQuality, StreamPreference, SubtitleFormat, SubtitleSource, Trim, VideoInfo, VideoQuality, estimate_audio_size_bytes, format_duration, format_size, parse_timestamp,
 )
 from . import pictures
+from .sizes import SizeReader
 from .style import L, M, S
 from .tasks import Task
 from .themes import Colours
@@ -55,6 +57,9 @@ class Composer(QWidget, Themed):
         self._task: Task | None = None
         # The closer look that brings the sizes.
         self._sizing: Task | None = None
+        # The same for a list, where every video has a page of its own.
+        self._size_reader: SizeReader | None = None
+        self._read: dict[str, VideoInfo] = {}
         self._url = ""
         self.info: VideoInfo | PlaylistInfo | None = None
         self.picture_image: QImage | None = None
@@ -153,7 +158,7 @@ class Composer(QWidget, Themed):
         self.videos = QTreeWidget()
         self.videos.setAccessibleName("Videos in this playlist")
         self.videos.setHeaderHidden(True)
-        self.videos.setColumnCount(2)
+        self.videos.setColumnCount(3)
         self.videos.setRootIsDecorated(False)
         self.videos.setUniformRowHeights(True)
         self.videos.setMinimumHeight(210)
@@ -163,11 +168,13 @@ class Composer(QWidget, Themed):
         self.every = Switch("Select every video", True)
         self.every.clicked.connect(self._tick_every_video)
         self.every_label = label("All videos", "muted")
+        self.total = label("", "muted")
         ticks = QHBoxLayout()
         ticks.setContentsMargins(0, 0, 0, 0)
         ticks.addWidget(self.every)
         ticks.addWidget(self.every_label)
         ticks.addStretch(1)
+        ticks.addWidget(self.total)
         self._ticks = QWidget()
         self._ticks.setLayout(ticks)
         outer.addWidget(self._ticks)
@@ -397,6 +404,9 @@ class Composer(QWidget, Themed):
             if task is not None:
                 task.cancel()
         self._task = self._sizing = None
+        if self._size_reader is not None:
+            self._size_reader.stop()
+            self._size_reader = None
 
     @property
     def is_reading(self) -> bool:
@@ -406,7 +416,7 @@ class Composer(QWidget, Themed):
     def is_busy(self) -> bool:
         """Whether the download engine is still at work for this card."""
 
-        return self._task is not None or self._sizing is not None
+        return self._task is not None or self._sizing is not None or self._size_reader is not None and self._size_reader.is_running
 
     def _clear_link(self) -> None:
         self.link.clear()
@@ -457,10 +467,12 @@ class Composer(QWidget, Themed):
             count = f"First {len(info.videos)} videos" if info.truncated else f"{len(info.videos)} video{'s' if len(info.videos) != 1 else ''}"
             self.meta.setText(" \u00b7 ".join(part for part in (info.site, count) if part))
             self.picture.set_icon("playlist")
+            self._read = {video.video_id: video for video in info.videos if video.qualities}
             self._fill_media()
             self._fill_videos(info)
             self._fill_quality()
             self._show("list")
+            self._show_sizes()
             return
         self._show_mode(self._mode_for(info))
         self._ask_for_sizes(info)
@@ -576,7 +588,7 @@ class Composer(QWidget, Themed):
                 preference = StreamPreference.SMALLER_FILE if self.smaller.isChecked() else StreamPreference.QUALITY
                 for quality in info.qualities:
                     size = quality.size_for_preference(preference)
-                    parts = [quality.resolution_label, format_size(size) if size else "", "needs an HEVC player" if quality.needs_addon else ""]
+                    parts = [quality.resolution_label, f"{'' if quality.exact_size else 'about '}{format_size(size)}" if size else "", "needs an HEVC player" if quality.needs_addon else ""]
                     entries.append((" \u00b7 ".join(part for part in parts if part), quality))
                 select = nearest_quality(info.qualities, PlaylistQuality(remembered))
                 if isinstance(chosen, VideoQuality):
@@ -604,6 +616,7 @@ class Composer(QWidget, Themed):
         self.quality.setVisible(bool(entries))
         self._sync_rows()
         self._sync_button()
+        self._show_sizes()
 
     def _on_quality(self) -> None:
         value = self.quality.value
@@ -612,6 +625,7 @@ class Composer(QWidget, Themed):
         elif value is not None and hasattr(value, "height") and value.height:
             self._preferences.put(settings.LAST_QUALITY, value.height)
         self._sync_rows()
+        self._show_sizes()
 
     def _fill_tracks(self, info: VideoInfo, language: str = "") -> None:
         entries: list[tuple[str, Any]] = [("Original", "")]
@@ -647,9 +661,10 @@ class Composer(QWidget, Themed):
         self.videos.clear()
         rows = []
         for video in info.videos:
-            row = QTreeWidgetItem([video.title, format_duration(video.duration) if video.selectable else video.unavailable_reason])
+            row = QTreeWidgetItem([video.title, format_duration(video.duration) if video.selectable else video.unavailable_reason, ""])
             row.setData(0, Qt.ItemDataRole.UserRole, video.video_id)
-            row.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            for column in (1, 2):
+                row.setTextAlignment(column, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             row.setToolTip(0, video.title)
             if video.selectable:
                 row.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsSelectable)
@@ -661,7 +676,8 @@ class Composer(QWidget, Themed):
         header = self.videos.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, header.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, header.ResizeMode.ResizeToContents)
+        for column in (1, 2):
+            header.setSectionResizeMode(column, header.ResizeMode.ResizeToContents)
         self.videos.blockSignals(False)
         self._count_videos()
 
@@ -687,7 +703,88 @@ class Composer(QWidget, Themed):
             self.every.blockSignals(False)
             self.every._set_position(1.0 if ticked == total else 0.0)
             self.every_label.setText(f"All {total} videos" if ticked == total else f"{ticked} of {total} videos")
+            self._show_total()
         self._sync_button()
+
+    # ------------------------------------------------------------------ sizes
+
+    def _length_in_list(self, video: VideoInfo) -> float:
+        read = self._read.get(video.video_id)
+        return video.duration or read and read.duration or 0.0
+
+    def _size_in_list(self, video: VideoInfo) -> int | None:
+        """What one video of the list will weigh, as far as that is known."""
+
+        kind, choice, read = self._saving(), self.quality.value, self._read.get(video.video_id)
+        if kind is DownloadMode.AUDIO and isinstance(choice, int):
+            return estimate_audio_size_bytes(self._length_in_list(video), choice)
+        if kind is DownloadMode.VIDEO and read is not None and isinstance(choice, PlaylistQuality):
+            quality = nearest_quality(read.qualities, choice)
+            preference = StreamPreference.SMALLER_FILE if self.smaller.isChecked() else StreamPreference.QUALITY
+            return quality.size_for_preference(preference) if quality else None
+        return None
+
+    def _show_sizes(self) -> None:
+        """Write the sizes into the list, and find out those that are missing."""
+
+        if not isinstance(self.info, PlaylistInfo):
+            return
+        videos = {video.video_id: video for video in self.info.selectable_videos}
+        self.videos.blockSignals(True)
+        for index in range(self.videos.topLevelItemCount()):
+            row = self.videos.topLevelItem(index)
+            video = videos.get(row.data(0, Qt.ItemDataRole.UserRole))
+            size = self._size_in_list(video) if video else None
+            row.setText(2, format_size(size) if size else "")
+            read = self._read.get(video.video_id) if video else None
+            if read and not video.duration:
+                row.setText(1, format_duration(read.duration))
+        self.videos.blockSignals(False)
+        self._show_total()
+        if self._saving() is DownloadMode.VIDEO and self._state == "list":
+            if self._size_reader is None:
+                self._size_reader = SizeReader(self._engine, self._unread)
+                self._size_reader.found.connect(self._on_video_read)
+                self._size_reader.ended.connect(self._show_total)
+            self._size_reader.go_on()
+
+    def _unread(self) -> list[VideoInfo]:
+        """Videos nobody has looked at, the ticked ones first."""
+
+        if not isinstance(self.info, PlaylistInfo) or self._saving() is not DownloadMode.VIDEO:
+            return []
+        ticked = set(self._ticked())
+        return sorted((video for video in self.info.selectable_videos if video.video_id not in self._read), key=lambda video: video.video_id not in ticked)
+
+    def _on_video_read(self, video_id: str, read: VideoInfo) -> None:
+        self._read[video_id] = read
+        self._show_sizes()
+
+    def _show_total(self) -> None:
+        """The size of everything that is ticked.
+
+        While some are still unknown they are taken to be like the others of
+        the same length.
+        """
+
+        if not isinstance(self.info, PlaylistInfo):
+            return
+        ticked = set(self._ticked())
+        videos = [video for video in self.info.selectable_videos if video.video_id in ticked]
+        sizes = {video.video_id: size for video in videos if (size := self._size_in_list(video))}
+        total = sum(sizes.values())
+        text = format_size(total) if total else ""
+        if total and len(sizes) < len(videos):
+            lengths = {video.video_id: self._length_in_list(video) for video in videos}
+            if all(lengths.values()):
+                total *= sum(lengths.values()) / sum(lengths[video_id] for video_id in sizes)
+            else:
+                total *= len(videos) / len(sizes)
+            text = f"about {format_size(total)}" if len(sizes) >= min(3, len(videos)) else f"{text} so far"
+        elif self._saving() is DownloadMode.AUDIO and total:
+            text = f"about {text}"
+        reading = self._saving() is DownloadMode.VIDEO and self._size_reader is not None and self._size_reader.is_running
+        self.total.setText(text or ("Getting the sizes" if videos and reading else ""))
 
     # ----------------------------------------------------------------- folder
 
@@ -777,7 +874,9 @@ class Composer(QWidget, Themed):
         if self._state == "batch":
             return [LinkDownloadRequest(url=url, media=kind, quality=quality, subtitle_language=language, **shared) for url in find_links(self.batch.toPlainText())]
         if isinstance(self.info, PlaylistInfo):
-            return [PlaylistDownloadRequest(url=self.info.normalized_url, info=self.info, quality=quality, media=PlaylistMedia(kind.value), selected_video_ids=self._ticked(), **shared)]
+            # What was read for the sizes need not be read again.
+            info = replace(self.info, videos=tuple(self._read.get(video.video_id, video) for video in self.info.videos))
+            return [PlaylistDownloadRequest(url=self.info.normalized_url, info=info, quality=quality, media=PlaylistMedia(kind.value), selected_video_ids=self._ticked(), **shared)]
         if isinstance(self.info, VideoInfo):
             return [DownloadRequest(
                 url=self.info.normalized_url, mode=kind, info=self.info, quality=quality, subtitle_language=language, audio_track_id=self.track.value or "",

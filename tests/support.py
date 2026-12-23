@@ -179,7 +179,7 @@ class SiteIE(InfoExtractor):
         return {
             "id": name,
             "title": self.titles.get(name, f"Clip {name}"),
-            "duration": LONG if name.startswith("long") or name in {"list-of-pieces", "parts"} else 6,
+            "duration": None if name == "untimed" else LONG if name.startswith("long") or name in {"list-of-pieces", "parts"} else 6,
             "uploader": "Tester",
             "formats": shapes.get(name, [file("v", "silent.mp4", **video), file("a", "sound.m4a", **sound)]),
             "thumbnails": [{"url": f"{self.base}/cover.jpg", "width": 320, "height": 180}],

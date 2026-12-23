@@ -15,6 +15,7 @@ import re
 import secrets
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from collections import deque
@@ -515,6 +516,28 @@ def encoders(ffmpeg: str) -> list[tuple[str, ...]]:
 
     chip = _hardware(ffmpeg)
     return [*([chip] if chip and chip[1] not in _broken else []), _SOFTWARE]
+
+
+def length_of(ffmpeg: str, address: str, headers: dict[str, str], send: Callable[[str, dict[str, str]], Any], cancelled: Callable[[], bool], patience: float = 10.0) -> float | None:
+    """How many seconds a file on the web plays, from its first few kilobytes."""
+
+    with tempfile.TemporaryDirectory(prefix="clipdock-look-", ignore_cleanup_errors=True) as folder:
+        reader = _Reader(Path(folder), send, threading.Event())
+        try:
+            # Hardly any of the file is wanted, so nothing is read ahead.
+            local = reader.add_file("look", address, headers, "mp4", share=0.0)
+            process = subprocess.Popen([ffmpeg, "-hide_banner", "-i", local], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", creationflags=_QUIET)
+            with process:
+                deadline = time.monotonic() + patience
+                while process.poll() is None and time.monotonic() < deadline and not cancelled():
+                    time.sleep(0.03)
+                if process.poll() is None:
+                    process.kill()
+                    return None
+                found = re.search(r"Duration: (\d+):(\d+):([\d.]+)", process.stderr.read() if process.stderr else "")
+        finally:
+            reader.close()
+    return int(found[1]) * 3600 + int(found[2]) * 60 + float(found[3]) if found else None
 
 
 def _run(command: list[str], relay: ProgressRelay, tick: Callable[[float], None], problem: Callable[[], Exception | None]) -> float:

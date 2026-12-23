@@ -195,6 +195,7 @@ def build_qualities(formats: list[dict[str, Any]], duration: float | None = None
             width=int(number(best.get("width")) or 0) or None,
             extension=str(best.get("ext") or "") or None,
             estimated_size_bytes=total(best),
+            exact_size=bool(number(best.get("filesize")) and (carries_audio(best) or sound is None or number(sound.get("filesize")))),
             name=name or ("" if height else "Original quality"),
             needs_addon=_playability(best) == 0,
             portrait=is_portrait(best),

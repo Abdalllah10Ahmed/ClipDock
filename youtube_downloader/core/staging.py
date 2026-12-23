@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .links import expires_at
+from .links import good_until
 from .settings import write_json
 
 STAGING_DIRNAME = ".clipdock-parts"
@@ -27,8 +27,6 @@ STAGING_DIRNAME = ".clipdock-parts"
 MEDIA = "media"
 _NOTE = "source.json"
 _TAIL = 32 * 1024
-# How long links are trusted that do not say when they stop working.
-_TRUSTED_SECONDS = 1800
 # Large, and of no use for fetching the file.
 _NOT_KEPT = frozenset({"automatic_captions", "subtitles", "requested_subtitles", "comments", "heatmap"})
 
@@ -101,11 +99,15 @@ class Kept:
 def keep(folder: Path, *, url: str, entry: int, format: str, via: tuple[str, ...], raw: dict[str, Any] | None) -> None:
     """Leave a note beside the pieces for whoever continues them."""
 
-    limits = [limit for stream in (raw or {}).get("formats") or [raw or {}] if (limit := expires_at(str(stream.get("url") or "")))]
     write_json(folder / _NOTE, {
-        "url": url, "entry": entry, "format": format, "via": list(via), "good_until": min(limits, default=time.time() + _TRUSTED_SECONDS),
-        "raw": {key: value for key, value in raw.items() if key not in _NOT_KEPT} if raw else None,
+        "url": url, "entry": entry, "format": format, "via": list(via), "good_until": good_until(raw or {}), "raw": slim(raw) if raw else None,
     })
+
+
+def slim(raw: dict[str, Any]) -> dict[str, Any]:
+    """What a site said, without the parts that only matter for subtitles."""
+
+    return {key: value for key, value in raw.items() if key not in _NOT_KEPT}
 
 
 def find(folders: Iterable[str], url: str, entry: int | None = None) -> Kept | None:

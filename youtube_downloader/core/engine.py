@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import copy
+import json
 import logging
 import os
 import random
@@ -12,15 +12,16 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from collections import OrderedDict
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as NotYet
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from io import StringIO
 from pathlib import Path
 from typing import Any, Callable
 
-from . import clips, formats, links, network, pages, staging, ytdlp
+from . import clips, formats, links, measure, network, pages, staging, ytdlp
 from .binaries import find_quickjs, require_ffmpeg
 from .errors import ACTION_NONE, AppError, CancelledError, DownloadFailure, ExtractionError, StorageError, UnsupportedContentError, failure, friendly_error, safe_log_error
 from .logging_setup import SafeYtDlpLogger, get_logger
@@ -61,7 +62,8 @@ MEDIA_RATE_LIMIT_WAITS = (60.0, 120.0)
 SMALL_RATE_LIMIT_WAITS = (10.0, 30.0)
 CAPTION_INTERVAL = 0.6
 
-_KEEP_READ_SECONDS = 600
+# A closer look is taken again after this long.
+_KEEP_READ_SECONDS = 1800
 # What yt-dlp notes about the streams it would take by itself.  Left in, they
 # would mix with the ones that are chosen later.
 _CHOSEN = frozenset(
@@ -113,29 +115,44 @@ class _Plan:
 _Key = tuple[str, int, bool]
 
 
-@dataclass
 class _Recent:
-    """Pages read a moment ago, so pressing Download does not read them again."""
+    """Pages read a moment ago, so pressing Download does not read them again.
 
-    pages: "OrderedDict[_Key, tuple[float, dict[str, Any]]]" = field(default_factory=OrderedDict)
-    lock: threading.Lock = field(default_factory=threading.Lock)
+    They are kept small, because the sizes in a long playlist come from reading
+    every one of its videos.
+    """
 
-    def put(self, key: _Key, raw: dict[str, Any]) -> None:
-        with self.lock:
-            self.pages[key] = (time.monotonic(), raw)
-            while len(self.pages) > 24:
-                self.pages.popitem(last=False)
+    MOST = 400
 
-    def take(self, key: _Key) -> dict[str, Any] | None:
-        with self.lock:
-            read_at, raw = self.pages.get(key, (0.0, None))
-            if raw is None or time.monotonic() - read_at > _KEEP_READ_SECONDS:
-                return None
-            return copy.deepcopy(raw)
+    def __init__(self) -> None:
+        # Good until, whether it is whole, and what the site said.
+        self._pages: "OrderedDict[_Key, tuple[float, bool, bytes]]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def put(self, key: _Key, raw: dict[str, Any], *, whole: bool = True) -> None:
+        packed = zlib.compress(json.dumps(raw if whole else staging.slim(raw), default=str).encode("utf-8"), 1)
+        with self._lock:
+            self._pages[key] = (links.good_until(raw) - 60, whole, packed)
+            self._pages.move_to_end(key)
+            while len(self._pages) > self.MOST:
+                self._pages.popitem(last=False)
+
+    def take(self, key: _Key, *, whole: bool = False, however_old: bool = False) -> dict[str, Any] | None:
+        """What was read, unless it is old, or lacks the subtitles that are wanted."""
+
+        with self._lock:
+            good_until, is_whole, packed = self._pages.get(key, (0.0, False, b""))
+        if not packed or time.time() > good_until and not however_old or whole and not is_whole:
+            return None
+        return json.loads(zlib.decompress(packed))
+
+    def slim(self, key: _Key) -> None:
+        if (raw := self.take(key, whole=True, however_old=True)) is not None:
+            self.put(key, raw, whole=False)
 
     def drop(self, key: _Key) -> None:
-        with self.lock:
-            self.pages.pop(key, None)
+        with self._lock:
+            self._pages.pop(key, None)
 
 
 class Engine:
@@ -152,6 +169,8 @@ class Engine:
         self._ydl_factory = ydl_factory
         self._access = access
         self._recent = _Recent()
+        # What each site needed before it answered.
+        self._ways: dict[str, tuple[str, ...]] = {}
         # Closer looks at a link that are on their way, or were a moment ago.
         self._closer: "OrderedDict[str, tuple[float, Future[VideoInfo]]]" = OrderedDict()
         self._closer_lock = threading.Lock()
@@ -221,14 +240,16 @@ class Engine:
 
     @staticmethod
     def lacks_sizes(info: VideoInfo) -> bool:
-        return info.rough
+        """Whether a closer look would tell more."""
+
+        return info.rough or not info.duration and bool(info.qualities or info.audio_available) or any(not (quality.exact_size and quality.estimated_size_bytes) for quality in info.qualities)
 
     def complete(self, info: VideoInfo, *, cancel_check: CancelCheck | None = None) -> VideoInfo:
         """The same video with what a first quick look leaves out: real sizes."""
 
         relay = ProgressRelay(None, cancel_check)
         if not info.rough:
-            return info
+            return self._measured(info, relay) if self.lacks_sizes(info) else info
         look = self._look_closer(info.normalized_url)
         while not look.done():
             relay.wait(0.05)
@@ -237,6 +258,53 @@ class Engine:
             # The quick look had more to offer, so its streams will have to do.
             return info
         return replace(closer, playlist_url=info.playlist_url)
+
+    def look_at(self, video: VideoInfo, *, cancel_check: CancelCheck | None = None) -> VideoInfo:
+        """One video of a list, read the way it will be for saving it."""
+
+        relay = ProgressRelay(None, cancel_check)
+        info: VideoInfo | PlaylistInfo = video
+        if not video.qualities:
+            info, _ = self._continue((), _entry_address(video.normalized_url), relay, video.entry_index)
+        if isinstance(info, PlaylistInfo):
+            raise UnsupportedContentError("This entry is a playlist itself.")
+        relay.check_cancelled()
+        info = self.complete(info, cancel_check=cancel_check)
+        self._recent.slim((info.normalized_url, info.entry_index, info.rough))
+        # Named and counted the way the list does it.
+        return replace(info, video_id=video.video_id, title=video.title or info.title)
+
+    def _measured(self, info: VideoInfo, relay: ProgressRelay) -> VideoInfo:
+        """Ask the servers for the sizes that the site left out."""
+
+        key = (info.normalized_url, info.entry_index, info.rough)
+        raw = self._recent.take(key, however_old=True)
+        if raw is None or self._ydl_factory is not None:
+            return info
+        with self._new_ydl({**self._options(relay, info.via), "socket_timeout": FIRST_TIMEOUT}) as ydl:
+            send = _sender(ytdlp.load(), ydl)
+
+            def headers_of(stream: dict[str, Any]) -> dict[str, str]:
+                # Also hands over the cookies that some sites tie their files to.
+                return dict(ydl._calc_headers({**raw, **stream}, load_cookies=True))
+
+            wanted = [name for quality in info.qualities for name in (quality.format_id, quality.sound_id, quality.smaller_format_id or "") if name]
+            wanted += [track.format_id for track in info.audio_tracks]
+            found = measure.measure(raw, wanted, send, headers_of)
+            relay.check_cancelled()
+            if not raw.get("duration"):
+                direct = next((stream for stream in reversed(raw.get("formats") or []) if stream.get("url") and str(stream.get("protocol") or "https") in {"http", "https"}), None)
+                if direct is not None and (length := self._length_of(str(direct["url"]), headers_of(direct), send, relay)):
+                    raw["duration"], found = length, True
+        if not found:
+            return info
+        return replace(self._describe_video(raw, info.normalized_url, info.via, info.entry_index), playlist_url=info.playlist_url)
+
+    def _length_of(self, address: str, headers: dict[str, str], send: measure.Send, relay: ProgressRelay) -> float | None:
+        try:
+            return clips.length_of(str(self._ffmpeg_path or require_ffmpeg()), address, headers, send, lambda: relay.cancelled)
+        except (AppError, OSError):
+            return None
 
     def _look_closer(self, url: str) -> "Future[VideoInfo]":
         """Read a video the thorough way in the background, once for everybody who asks."""
@@ -415,6 +483,7 @@ class Engine:
         if not (qualities or audio or thumbnail):
             raise failure("no_media")
         self._recent.put((url, entry, "quick" in via), {key: value for key, value in raw.items() if key not in _CHOSEN} if raw.get("formats") else raw)
+        self._ways[url] = via
         return VideoInfo(
             video_id=str(raw.get("id") or raw.get("display_id") or url),
             title=_tidy_title(raw),
@@ -469,15 +538,17 @@ class Engine:
             )
         return self._save_one(self._resolve(request, info, request.media, request.quality), relay, kept)
 
-    def _continue(self, pieces: tuple[str, ...], url: str, relay: ProgressRelay, entry: int | None = None) -> tuple[VideoInfo | PlaylistInfo, staging.Kept | None]:
-        """What a link holds, without asking the site if an earlier try wrote it down."""
+    def _continue(self, pieces: tuple[str, ...], url: str, relay: ProgressRelay, entry: int | None = None, *, whole: bool = False) -> tuple[VideoInfo | PlaylistInfo, staging.Kept | None]:
+        """What a link holds, without asking the site if it was written down before."""
 
         kept = staging.find(pieces, url, entry)
-        if kept is not None and kept.raw:
-            try:
-                return self._describe_video(kept.raw, url, kept.via, kept.entry), kept
-            except Exception as error:
-                safe_log_error(self._logger, error, operation="continue")
+        recent = None if kept else self._recent.take((url, entry or 0, False), whole=whole)
+        for raw, via, place in ((kept.raw, kept.via, kept.entry) if kept else (None, (), 0), (recent, self._ways.get(url, ()), entry or 0)):
+            if raw:
+                try:
+                    return self._describe_video(raw, url, via, place), kept
+                except Exception as error:
+                    safe_log_error(self._logger, error, operation="continue")
         relay.emit("reading", None, "Reading the link", force=True)
         # The same way as before, or it would offer other files than the pieces are from.
         return self._inspect(url, relay, entry or 0, closely=kept is None or "quick" not in kept.via), kept
@@ -661,7 +732,7 @@ class Engine:
             staging.loosen_ends(work)
             meter.continue_from(work)
             try:
-                raw = self._recent.take(key)
+                raw = self._recent.take(key, whole=bool(plan.languages))
                 if raw is None:
                     relay.emit("reading", None, "Reading the link again" if read_again else "Reading the link", force=True)
                     fresh = self._inspect(key[0], relay, info.entry_index, closely=not info.rough)
@@ -669,7 +740,7 @@ class Engine:
                         raise failure("unsupported_url")
                     info, read_again = replace(info, via=fresh.via), True
                     key = (*key[:2], info.rough)
-                    raw = self._recent.take(key) or {}
+                    raw = self._recent.take(key, however_old=True) or {}
                 staging.keep(work, url=key[0], entry=info.entry_index, format=str(plan.options.get("format") or ""), via=info.via, raw=None if "sign_in" in info.via else raw)
                 options = {**self._saving_options(replace(request, info=info), plan, work, relay, meter), **extra}
                 result = self._transfer(raw, plan, options, relay, meter, trim, sound_only=request.mode is DownloadMode.AUDIO, labels=self._labels(request))
@@ -793,7 +864,8 @@ class Engine:
             place = f"{position + 1} of {total}"
             relay.emit("playlist", position / total * 100, f"{place}, reading", item=ItemUpdate(video.video_id, video.title, "running"))
             try:
-                info, kept = (video, None) if video.qualities else self._continue(request.pieces, _entry_address(video.normalized_url), relay, video.entry_index)
+                subtitles = media is PlaylistMedia.SUBTITLES
+                info, kept = (video, None) if video.qualities and not subtitles else self._continue(request.pieces, _entry_address(video.normalized_url), relay, video.entry_index, whole=subtitles)
                 if isinstance(info, PlaylistInfo):
                     raise UnsupportedContentError("This entry is a playlist itself. Paste it on its own.")
                 if links.is_file(video.normalized_url):
@@ -1040,6 +1112,18 @@ def _size_note(module: ytdlp.YtDlp, ydl: Any, meter: Meter) -> Any:
     return SizeNotePP(ydl)
 
 
+def _sender(module: ytdlp.YtDlp, ydl: Any, streams: list[dict[str, Any]] | None = None) -> Callable[[str, dict[str, str]], Any]:
+    """Asks for addresses the way yt-dlp does, as the browser a stream calls for."""
+
+    asked = next((stream.get("impersonate") for stream in streams or [] if stream.get("impersonate") is not None), None)
+    browser = ydl._parse_impersonate_targets(asked)[0] if asked is not None and hasattr(ydl, "_parse_impersonate_targets") else None
+
+    def send(address: str, headers: dict[str, str]) -> Any:
+        return ydl.urlopen(module.Request(address, headers={"Accept-Encoding": "identity", **headers}, extensions={"impersonate": browser} if browser else {}))
+
+    return send
+
+
 def _clip_downloader(module: ytdlp.YtDlp, ydl: Any, trim: Trim, options: dict[str, Any], relay: ProgressRelay, meter: Meter, sound_only: bool, labels: list[str]) -> Callable[..., Any]:
     """What yt-dlp calls to fetch a file, with clips made by ClipDock itself."""
 
@@ -1049,14 +1133,8 @@ def _clip_downloader(module: ytdlp.YtDlp, ydl: Any, trim: Trim, options: dict[st
         if not (info.get("section_start") or info.get("section_end")):
             return usual(name, info, *rest, **more)
         streams = info.get("requested_formats") or [info]
-
-        def send(address: str, headers: dict[str, str]) -> Any:
-            asked = next((stream.get("impersonate") for stream in streams if stream.get("impersonate") is not None), None)
-            browser = ydl._parse_impersonate_targets(asked)[0] if asked is not None and hasattr(ydl, "_parse_impersonate_targets") else None
-            return ydl.urlopen(module.Request(address, headers={"Accept-Encoding": "identity", **headers}, extensions={"impersonate": browser} if browser else {}))
-
         clips.save(
-            streams, Path(name), trim, ffmpeg=str(options["ffmpeg_location"]), send=send, relay=relay, meter=meter,
+            streams, Path(name), trim, ffmpeg=str(options["ffmpeg_location"]), send=_sender(module, ydl, streams), relay=relay, meter=meter,
             duration=formats.number(info.get("duration")), sound_only=sound_only, labels=labels,
         )
         return True, True

@@ -213,6 +213,8 @@ class VideoQuality:
     width: int | None = None
     extension: str | None = None
     estimated_size_bytes: int | None = None
+    # False when the size was worked out from the speed of the stream.
+    exact_size: bool = True
     # A smaller H.264 stream at the same resolution, when there is one.
     smaller_format_id: str | None = None
     smaller_size_bytes: int | None = None

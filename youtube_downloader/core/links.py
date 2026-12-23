@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import parse_qs, parse_qsl, urlsplit, urlunsplit
 
 from .models import DownloadMode
@@ -169,6 +170,18 @@ def expires_at(address: str) -> float | None:
     now = time.time()
     # Other ten digit numbers exist, so only a date in the coming year counts.
     return min((limit for limit in limits if limit < now + 366 * 86400), default=None)
+
+
+def good_until(raw: dict[str, Any], otherwise: float = 1800.0) -> float:
+    """When the links in what a site said stop working.
+
+    Those that do not say so are trusted for a while.
+    """
+
+    now = time.time()
+    limits = [expires_at(str(stream.get("url") or "")) for stream in raw.get("formats") or [raw] if isinstance(stream, dict)]
+    # A date that has passed when the link is brand new means something else.
+    return min((limit for limit in limits if limit and limit > now), default=now + otherwise)
 
 
 def reading_url(url: str) -> str:

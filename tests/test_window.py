@@ -3,16 +3,16 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
-from PySide6.QtCore import QMimeData, QUrl
+from PySide6.QtCore import QMimeData, Qt, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QAbstractButton, QComboBox, QLineEdit
 
 from tests.gui_support import WindowTestCase, wait
-from tests.support import SiteIE, streams
+from tests.support import SiteIE, media_folder, streams
 from youtube_downloader.core import settings, ytdlp
 from youtube_downloader.core.errors import DownloadFailure
 from youtube_downloader.core.history import History
-from youtube_downloader.core.models import DownloadMode, SubtitleFormat, SubtitleSource, Trim
+from youtube_downloader.core.models import DownloadMode, SubtitleFormat, SubtitleSource, Trim, format_size
 from youtube_downloader.core.updates import DownloadedUpdate, UpdateCheck
 from youtube_downloader.gui import main_window, themes, upkeep
 
@@ -113,6 +113,59 @@ class ChoosingTests(WindowTestCase):
         self.composer.videos.topLevelItem(0).setCheckState(0, self.composer.videos.topLevelItem(0).checkState(0).Checked)
         self.assertEqual(self.composer.requests()[0].selected_video_ids, ("one",))
         self.assertEqual(self.composer.download.text().strip(), "Download 1 video")
+
+    def sizes(self) -> list[str]:
+        return [self.composer.videos.topLevelItem(index).text(2) for index in range(self.composer.videos.topLevelItemCount())]
+
+    def test_a_playlist_shows_the_size_of_every_video(self) -> None:
+        self.paste(link("list"))
+        self.assertTrue(wait(lambda: sum(map(bool, self.sizes())) == 3))
+        weight = sum((media_folder() / name).stat().st_size for name in ("silent.mp4", "sound.m4a"))
+        # The private one stays without, and so does the one that is closed.
+        self.assertEqual(self.sizes(), [format_size(weight), "", format_size(weight), "", format_size(weight)])
+        self.assertTrue(wait(lambda: not self.composer.is_busy))
+        self.assertEqual(self.composer.total.text(), f"about {format_size(weight * 4)}")
+        self.composer.videos.topLevelItem(1).setCheckState(0, Qt.CheckState.Unchecked)
+        self.assertEqual(self.composer.total.text(), format_size(weight * 3))
+
+    def test_the_sizes_in_a_playlist_follow_the_choices(self) -> None:
+        self.paste(link("list"))
+        self.composer.media.setCurrentIndex(1)
+        self.assertEqual(self.sizes()[0], format_size(6 * 320 * 1000 / 8))
+        self.assertEqual(self.composer.total.text(), f"about {format_size(4 * 6 * 320 * 1000 / 8)}")
+        self.assertEqual(self.sizes()[2], "", "the site did not say how long this one is")
+        self.composer.media.setCurrentIndex(2)
+        self.assertEqual((self.sizes(), self.composer.total.text()), ([""] * 5, ""))
+
+    def test_a_video_read_for_its_size_is_not_read_again(self) -> None:
+        self.paste(link("list"))
+        self.composer.videos.topLevelItem(1).setCheckState(0, Qt.CheckState.Unchecked)
+        self.assertTrue(wait(lambda: not self.composer.is_busy))
+        SiteIE.reads = []
+        self.composer.download.click()
+        self.finish()
+        self.assertEqual((len(self.files()), SiteIE.reads), (3, []))
+
+    def test_the_size_appears_after_the_card(self) -> None:
+        self.site.delay = 0.3
+        self.composer.take(link("one"))
+        self.assertTrue(wait(lambda: self.composer.info is not None))
+        self.assertIn("getting the sizes", self.composer.meta.text())
+        self.assertTrue(wait(lambda: not self.composer.is_busy))
+        weight = sum((media_folder() / name).stat().st_size for name in ("silent.mp4", "sound.m4a"))
+        self.assertEqual(self.composer.quality.currentText(), f"180p \u00b7 {format_size(weight)}")
+        self.assertNotIn("getting", self.composer.meta.text())
+
+    def test_the_sizes_leave_a_choice_alone(self) -> None:
+        self.site.delay = 0.3
+        self.composer.modes[DownloadMode.AUDIO].click()
+        self.composer.take(link("one"))
+        self.assertTrue(wait(lambda: self.composer.info is not None))
+        self.composer.quality.setCurrentIndex(2)
+        chosen = self.composer.quality.value
+        self.composer.clip_start.setText("0:02")
+        self.assertTrue(wait(lambda: not self.composer.is_busy))
+        self.assertEqual((self.composer.quality.value, self.composer.clip_start.text()), (chosen, "0:02"))
 
     def test_a_closed_video_is_listed_with_its_reason(self) -> None:
         self.paste(link("list"))
