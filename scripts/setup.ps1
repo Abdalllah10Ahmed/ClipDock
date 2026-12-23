@@ -10,7 +10,7 @@ $venvPython = Join-Path $venv "Scripts\python.exe"
 if (-not (Test-Path $venvPython)) {
     & $Python -m venv $venv
     if ($LASTEXITCODE -ne 0) {
-        throw "Could not create .venv. Install CPython 3.10-3.14 and try again."
+        throw "Could not create .venv. Install CPython 3.11-3.14 and try again."
     }
 }
 & $venvPython -m pip install --disable-pip-version-check -r (Join-Path $root "requirements.txt")

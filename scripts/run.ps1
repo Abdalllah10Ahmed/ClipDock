@@ -11,7 +11,7 @@ if ([string]::IsNullOrWhiteSpace($Python)) {
     } else {
         $command = Get-Command python -ErrorAction SilentlyContinue
         if ($null -eq $command) {
-            throw "Python 3.10-3.14 was not found. Run scripts\setup.ps1 first."
+            throw "Python 3.11-3.14 was not found. Run scripts\setup.ps1 first."
         }
         $Python = $command.Source
     }

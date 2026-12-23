@@ -21,4 +21,4 @@ Set-Content -Path (Join-Path $target "start.cmd") -Encoding ASCII -Value @"
 @echo off
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\run.ps1"
 "@
-Write-Host "Built $target. It needs Python 3.10 to 3.14: run scripts\setup.ps1 there once, then start.cmd."
+Write-Host "Built $target. It needs Python 3.11 to 3.14: run scripts\setup.ps1 there once, then start.cmd."

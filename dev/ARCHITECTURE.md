@@ -22,7 +22,7 @@ Two packages. `core` knows about links, sites and files and never imports Qt. `g
 | `impersonate` | with a browser's network fingerprint (curl_cffi) |
 | `page` | `core/pages.py` reads the page itself |
 
-What worked is kept in `VideoInfo.via` and used again for the download. If the last step fails too, the user sees the first reason, since that one is about the site.
+What worked is kept in `VideoInfo.via` and used again for the download, which has two steps of its own: asking for the file as a browser, and fetching the whole file when a site will not hand out part of it for a clip. If the last step fails too, the user sees the first reason, since that one is about the site.
 
 `core/pages.py` looks at what a page declares about its media, then at embedded players, then at files its scripts mention. Threads, Reddit, Vimeo and Bloomberg have routes of their own in `ROUTES`. To add a site there, add a pattern and a method, and a link to `tests/sites.json`.
 
@@ -40,7 +40,7 @@ Since any newer yt-dlp may be running, code that touches it uses its public clas
 | --- | --- |
 | Settings, history, pictures | `%LOCALAPPDATA%\ClipDock` |
 | Newer yt-dlp | `%LOCALAPPDATA%\ClipDock\engine` |
-| FFmpeg, if ClipDock installed it | `%LOCALAPPDATA%\ClipDock\ffmpeg` |
+| FFmpeg, if ClipDock installed it | `%PROGRAMDATA%\ClipDock\runtime`, or `%LOCALAPPDATA%\ClipDock\runtime` if that cannot be written |
 | Log | `%LOCALAPPDATA%\ClipDock\logs\app.log`, without links or titles |
 | Unfinished downloads | `.clipdock-parts`, hidden, in the download folder |
 

@@ -4,7 +4,7 @@ paste. It installs for you only and does not need an administrator.
 
 ON THE FIRST START
   ClipDock looks for FFmpeg, the program that joins video and sound. If this
-  computer does not have it, ClipDock asks whether to download it (195 MB, once).
+  computer does not have it, ClipDock asks whether to download it (186 MB, once).
   You can say no; saving most videos and MP3 will then not work.
 
 
