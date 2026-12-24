@@ -318,12 +318,16 @@ class VideoInfo:
     subtitle_tracks: tuple[SubtitleTrackInfo, ...] = ()
     audio_tracks: tuple[AudioTrackInfo, ...] = ()
     photos: tuple[Photo, ...] = ()
+    # True when they only stand on the same page as something to play.
+    photos_aside: bool = False
     site: str = ""
     uploader: str = ""
     # The playlist this video was opened from, if the link named one.
     playlist_url: str = ""
     # Its place in a post that holds several videos but has only one address.
     entry_index: int = 0
+    # Something the user should know about what was found.
+    note: str = ""
     # What the site needed before it answered, such as "impersonate" or
     # "sign_in".  "quick" is a first look that leaves the sizes out.
     via: tuple[str, ...] = ()
@@ -334,7 +338,9 @@ class VideoInfo:
 
     @property
     def only_photos(self) -> bool:
-        return bool(self.photos) and not self.qualities
+        """Whether the photos are what this is about.  A slideshow may have music."""
+
+        return bool(self.photos) and not self.qualities and not (self.photos_aside and self.audio_available)
 
     @property
     def manual_subtitle_tracks(self) -> tuple[SubtitleTrackInfo, ...]:
@@ -350,7 +356,7 @@ class VideoInfo:
 
         if self.qualities:
             return DownloadMode.VIDEO
-        if self.photos:
+        if self.only_photos:
             return DownloadMode.PHOTOS
         if self.audio_available:
             return DownloadMode.AUDIO

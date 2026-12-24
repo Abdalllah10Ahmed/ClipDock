@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QButtonGroup, QHBoxLayout, QLineEdit
 
 from ..core import history, settings
 from ..core.engine import Engine
-from ..core.errors import ACTION_INSTALL_FFMPEG, ACTION_SIGN_IN, ACTION_UPDATE_ENGINE, AppError
+from ..core.errors import ACTION_INSTALL_FFMPEG, ACTION_SIGN_IN, ACTION_UPDATE_ENGINE
 from ..core.history import History
 from ..core.links import find_links
 from ..core.models import SiteAccess

@@ -7,8 +7,15 @@ Two packages. `core` knows about links, sites and files and never imports Qt. `g
 1. `gui/composer.py` takes the text. `core/links.py` finds the links in it and guesses from the address alone what they are, so the window can react at once.
 2. `core/engine.py` reads the page through yt-dlp and turns the answer into the plain classes of `core/models.py`. `core/formats.py` boils a site's dozens of streams down to one entry per resolution.
 3. Pressing Download makes a request. `gui/downloads.py` holds the queue and one `core/history.py` record per download, so everything survives a restart.
-4. The engine saves into a hidden work folder (`core/staging.py`) and moves the finished file out. A paused download continues from the pieces in that folder.
+4. The engine saves into a hidden work folder (`core/staging.py`) and moves the finished file out. A paused download continues from the pieces in that folder. A note next to them says which streams they came from, so the page need not be read again and the same bytes are asked for.
 5. Anything that goes wrong ends in `core/errors.py`. Each known cause is one row with a code for the log, a sentence for the user and the action behind the card's button.
+
+A few things have a file of their own because they are more than a call to yt-dlp:
+
+- `core/clips.py` cuts a part out of a video. FFmpeg reads the file through a small local server that only fetches the pieces it asks for, keeps them for a pause, and knows how far it is.
+- `core/measure.py` asks the servers for the sizes that a site leaves out. `gui/sizes.py` does the same for a playlist, a few videos at a time.
+- `core/photos.py` knows pictures: what a file really is, where the largest version of it lives, and which pictures of a page are photos and not buttons. `gui/photo_grid.py` shows them.
+- `core/instance.py` hands a link to the window that is already open. It runs before Qt is loaded, so the browser button feels immediate.
 
 ## When a site says no
 
@@ -24,7 +31,9 @@ Two packages. `core` knows about links, sites and files and never imports Qt. `g
 
 What worked is kept in `VideoInfo.via` and used again for the download, which has two steps of its own: asking for the file as a browser, and fetching the whole file when a site will not hand out part of it for a clip. If the last step fails too, the user sees the first reason, since that one is about the site.
 
-`core/pages.py` looks at what a page declares about its media, then at embedded players, then at files its scripts mention. Threads, Reddit, Vimeo and Bloomberg have routes of their own in `ROUTES`. To add a site there, add a pattern and a method, and a link to `tests/sites.json`.
+`core/pages.py` looks at what a page declares about its media, then at embedded players, then at files its scripts mention, and last at its photos. Big sites have routes of their own in `ROUTES`. To add a site there, add a pattern and a method, and a link to `tests/sites.json`.
+
+For some addresses that last step comes first (`pages.comes_first`): yt-dlp only knows videos, so asking it about a photo is a wasted trip. If the route fails for a reason that sounds like it is out of date, yt-dlp still gets its turn.
 
 ## yt-dlp
 
@@ -33,6 +42,10 @@ Only `core/ytdlp.py` imports it. ClipDock ships one version, pinned in `requirem
 Since any newer yt-dlp may be running, code that touches it uses its public classes, and optional extras are wrapped so that their absence costs a feature and not the program.
 
 `core/network.py` changes two things about every connection: it skips addresses that do not answer, and it asks for `http://` addresses over `https://` first.
+
+## Looks
+
+`gui/themes.py` holds the themes as data: the same colour roles for each, and what gives it a character, such as lights, grain, corners and a typeface for headings. `gui/style.py` is one stylesheet written against those roles. What lights up under the mouse is painted by the controls in `gui/widgets.py`, since a stylesheet cannot fade. `tests/test_themes.py` measures the contrast of every text on every surface and refuses two themes that look alike.
 
 ## Where things are kept
 

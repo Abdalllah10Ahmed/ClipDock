@@ -173,6 +173,31 @@ class ReadingTests(SiteTestCase):
         info = self.engine.inspect(self.page("video-and-photos", f'<script>play("{SiteIE.base}/full.mp4")</script><img src="photo-1.jpg" width="1200"><img src="photo-2.jpg" width="900">'))
         self.assertEqual((info.natural_mode, len(info.photos)), (DownloadMode.VIDEO, 2))
 
+    def test_a_page_with_a_recording_is_about_the_recording(self) -> None:
+        info = self.engine.inspect(self.page("episode-and-photos", f'<div data-play=\'{{"audioUrl":"{SiteIE.base}/sound.m4a?d=6"}}\'></div><img src="photo-1.jpg" width="1200"><img src="photo-2.jpg" width="900">'))
+        self.assertEqual((info.natural_mode, info.only_photos, len(info.photos)), (DownloadMode.AUDIO, False, 2))
+
+    def test_a_poster_is_not_offered_instead_of_the_video(self) -> None:
+        poster = f'<meta property="og:image" content="{SiteIE.base}/photo-1.jpg"><video data-player="locked"></video>'
+        with self.assertRaises(AppError) as caught:
+            self.engine.inspect(self.page("locked-player", poster))
+        self.assertEqual(caught.exception.code, "unsupported_url")
+        info = self.engine.inspect(self.page("locked-story", poster + '<img src="photo-2.jpg" width="900"><img src="photo-3.png" width="800">'))
+        self.assertEqual(len(info.photos), 2)
+        self.assertIn("could not be read", info.note)
+        self.assertEqual(self.engine.inspect(self.page("just-a-photo", poster.split("<video")[0])).note, "")
+
+    def test_music_under_a_slideshow_leaves_it_a_slideshow(self) -> None:
+        raw = {"id": "x", "title": "Slides", "photos": [{"url": "https://a.test/1.jpg"}], "formats": [{"url": "https://a.test/m.mp3", "format_id": "sound", "ext": "mp3", "vcodec": "none"}]}
+        info = self.engine._describe_video(raw, "https://a.test/x", ())
+        self.assertEqual((info.natural_mode, info.only_photos, info.audio_available), (DownloadMode.PHOTOS, True, True))
+
+    def test_photos_do_not_stand_in_for_a_video_that_was_out_of_reach(self) -> None:
+        address = self.page("out-of-reach", '<script>play("http://127.0.0.1:9/clip.mp4")</script><img src="photo-1.jpg" width="1200"><img src="photo-2.jpg" width="900">')
+        with self.assertRaises(AppError) as caught:
+            self.engine.inspect(address)
+        self.assertEqual(caught.exception.code, "network_failure")
+
     def test_a_link_straight_to_a_picture_is_one_photo(self) -> None:
         info = self.engine.inspect(f"{SiteIE.base}/photo-4.webp")
         self.assertEqual((info.title, info.natural_mode, info.photos[0].dimensions, info.photos[0].extension), ("photo-4", DownloadMode.PHOTOS, "640 \u00d7 480", ".webp"))
@@ -263,10 +288,41 @@ class RouteTests(unittest.TestCase):
         post = self.read("_flickr", "https://www.flickr.com/photos/someone/160", f"<title>Gate</title>[{sizes}]")
         self.assertEqual((post["photos"][0]["url"], post["photos"][0]["width"], post["photos"][0]["preview"]), ("https://live.staticflickr.com/7463/160_ab_b.jpg", 1024, "https://live.staticflickr.com/7463/160_ab_n.jpg"))
 
+    @staticmethod
+    def facebook(*nodes: dict, own: str = "") -> str:
+        head = f'<title>Facebook</title><meta property="og:url" content="https://www.facebook.com/NASA/posts/{own}/" />' if own else "<title>Facebook</title>"
+        return head + "".join(f'<script type="application/json" data-sjs>{json.dumps({"require": [["x", [node]]]})}</script>' for node in nodes)
+
+    @staticmethod
+    def facebook_photo(name: str, width: int = 512, key: str = "photo_image") -> dict:
+        return {"__typename": "Photo", "id": name, key: {"uri": f"https://scontent.fna.fbcdn.net/v/{name}_n.jpg?stp=dst-jpg_tt6&cstp=mx2048x1250&ctp=s{width}x{width}&oh=1", "width": width, "height": width}}
+
     def test_a_photo_on_facebook(self) -> None:
-        picture = {"uri": "https://scontent.fbcdn.net/v/1_n.jpg?stp=dst-jpg_tt6", "width": 2048, "height": 1250}
-        post = self.read("_facebook", "https://www.facebook.com/photo/?fbid=1", f'{{"image":{json.dumps(picture)}}}{{"image":{{"uri":"https://x/icon.png","width":24,"height":24}}}}')
-        self.assertEqual([(item["width"], item["height"]) for item in post["photos"]], [(2048, 1250)])
+        page = self.facebook({"currMedia": {**self.facebook_photo("1000001", 2048, "image"), "owner": {"name": "Mona"}}}, {"nextMedia": self.facebook_photo("1000002", 2048, "image")}, {"__typename": "Photo", "id": "1000001", "message": {"text": "Sunset\nin Cairo"}})
+        post = self.read("_facebook", "https://www.facebook.com/photo/?fbid=1000001&set=a.5", page)
+        self.assertEqual((post["title"], [(item["width"], item["height"]) for item in post["photos"]]), ("Mona - Sunset in Cairo", [(2048, 2048)]))
+
+    def test_a_post_on_facebook_without_the_posts_around_it(self) -> None:
+        story = {
+            "post_id": "1720326", "message": {"text": "Snapshots"}, "actors": [{"name": "NASA"}], "attachments": [{"media": self.facebook_photo("1000001")}, {"media": self.facebook_photo("1000002")}],
+            "feedback": {"comments": [{"attachments": [{"media": self.facebook_photo("1000003")}]}]},
+        }
+        page = self.facebook({"data": {"node_v2": story}}, {"recent_posts": [{"post_id": "999999", "attachments": [{"media": self.facebook_photo("1000004")}]}]}, own="1720326")
+        post = self.read("_facebook", "https://www.facebook.com/NASA/posts/pfbid0abc", page)
+        self.assertEqual((post["title"], len(post["photos"]), post["id"]), ("NASA - Snapshots", 2, "1720326"))
+        # The page only links to small versions; the address without its limit is the large one.
+        self.assertEqual(photos.full_versions(post["photos"][0]["url"]), ["https://scontent.fna.fbcdn.net/v/1000001_n.jpg?stp=dst-jpg_tt6&cstp=mx2048x1250&oh=1"])
+
+    def test_a_post_on_facebook_that_shares_a_video(self) -> None:
+        shared = {"post_id": "148550", "attachments": [{"media": {"__typename": "Video", "id": "1532221"}}]}
+        page = self.facebook({"node_v2": {"content": {"story": {"attached_story": shared}}}}, {"recent_posts": [{"post_id": "999999", "attachments": [{"media": self.facebook_photo("1000004")}]}]}, own="172902")
+        self.assertEqual(self.read("_facebook", "https://www.facebook.com/NASA/posts/pfbid0abc", page)["url"], "https://www.facebook.com/watch/?v=1532221")
+
+    def test_facebook_is_asked_again_when_its_page_comes_empty(self) -> None:
+        full = self.facebook({"currMedia": self.facebook_photo("1000001", 2048, "image")})
+        self.assertEqual(len(self.read("_facebook", "https://www.facebook.com/photo/?fbid=1000001", self.facebook(), full)["photos"]), 1)
+        with self.assertRaisesRegex(Exception, "registered users"):
+            self.read("_facebook", "https://www.facebook.com/photo/?fbid=1000001", *[self.facebook()] * 3)
 
     def test_a_post_without_anything_says_so(self) -> None:
         with self.assertRaisesRegex(Exception, "no video"):
@@ -336,6 +392,13 @@ class SavingTests(SiteTestCase):
         self.site.refusals = {"/photo-2.jpg": [404, 99]}
         result = self.engine.download(request)
         self.assertEqual((len(result.all_paths), result.warning.split(".")[0]), (2, "2 of 3 photos were saved"))
+
+    def test_addresses_that_expired_are_read_again(self) -> None:
+        request = self.request()
+        request = replace(request, info=replace(request.info, photos=tuple(replace(photo, url=photo.url.replace("photo-", "expired-")) for photo in request.info.photos)))
+        SiteIE.reads = []
+        result = self.engine.download(request)
+        self.assertEqual((len(result.all_paths), result.warning, SiteIE.reads), (3, "", ["album"]))
 
     def test_an_answer_that_is_no_picture_is_refused(self) -> None:
         self.site.instead = {"/photo-1.jpg": "en.vtt"}

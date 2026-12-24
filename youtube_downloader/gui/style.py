@@ -93,7 +93,7 @@ def stylesheet(theme: Theme) -> str:
 
     QListWidget[role="photos"] {{ background: transparent; border: none; outline: none; padding: 0; }}
     QTreeWidget {{ background: {c['field']}; border: none; border-radius: {min(radius, 12)}px; outline: none; padding: {XS}px; }}
-    QTreeWidget::item {{ min-height: 32px; border: none; background: transparent; color: {c['text']}; }}
+    QTreeWidget::item {{ min-height: 32px; border: none; background: transparent; }}
     QTreeWidget::item:disabled {{ color: {c['faint']}; }}
     QTreeWidget::indicator {{ width: 16px; height: 16px; border: none; background: transparent; }}
 

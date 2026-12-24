@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from youtube_downloader.core import ytdlp  # noqa: E402
+from youtube_downloader.core import photos, ytdlp  # noqa: E402
 from youtube_downloader.core.binaries import find_ffmpeg  # noqa: E402
 from youtube_downloader.core.engine import Engine  # noqa: E402
 from youtube_downloader.core.errors import AppError  # noqa: E402
@@ -44,10 +44,10 @@ from youtube_downloader.core.models import DownloadMode, LinkDownloadRequest, Pl
 from youtube_downloader.core.network import prefer_answering_addresses  # noqa: E402
 
 SITES = ROOT / "tests" / "sites.json"
-PLAYABLE = ("video", "audio", "list")
+PLAYABLE = ("video", "photos", "audio", "list")
 LONG = 300
 _OFFLINE = {"network_failure", "site_down", "rate_limited"}
-_HOW = {(): "directly", ("impersonate",): "as a browser", ("impersonate", "page"): "from the page"}
+_HOW = {(): "directly", ("quick",): "directly", ("impersonate",): "as a browser", ("impersonate", "page"): "from the page"}
 
 
 @dataclass(frozen=True)
@@ -82,6 +82,8 @@ def listed(only: list[str] | None = None) -> list[Site]:
 def _kind_of(info: VideoInfo | PlaylistInfo, link: str) -> str:
     if isinstance(info, PlaylistInfo):
         return "list"
+    if info.only_photos:
+        return "photos"
     if info.audio_available and (guess(link).mode is DownloadMode.AUDIO or not info.qualities):
         return "audio"
     return "video" if info.qualities else "picture"
@@ -100,6 +102,22 @@ def _save(engine: Engine, site: Site, link: str, folder: Path, duration: float |
     return f"{'10 s, ' if trim else ''}{result.path.stat().st_size / 1e6:.1f} MB, " + " + ".join(codec for _, codec in found)
 
 
+def _save_photo(engine: Engine, site: Site, link: str, folder: Path) -> str:
+    """Save the first photo and say what it is."""
+
+    result = engine.download(LinkDownloadRequest(link, folder / re.sub(r"\W+", "_", site.name), DownloadMode.PHOTOS, photo_numbers=(0,)))
+    payload = result.path.read_bytes()
+    return f"{' x '.join(map(str, photos.dimensions_of(payload) or ('?',)))}, {len(payload) / 1e6:.1f} MB {photos.kind_of(payload)[1:]}"
+
+
+def _described(info: VideoInfo | PlaylistInfo) -> str:
+    if isinstance(info, PlaylistInfo):
+        return f"{len(info.videos)} items"
+    if info.only_photos:
+        return f"{len(info.photos)} photos"
+    return ", ".join(quality.resolution_label for quality in info.qualities[:3]) or "sound"
+
+
 def check(engine: Engine, site: Site, folder: Path | None = None) -> Result:
     started = time.monotonic()
     outcome, detail, how = "FAILS", "", ""
@@ -109,12 +127,16 @@ def check(engine: Engine, site: Site, folder: Path | None = None) -> Result:
             info = engine.inspect(link)
             kind = _kind_of(info, link)
             how = _HOW.get(getattr(info, "via", ()), "signed in")
-            detail = f"{len(info.videos)} items" if isinstance(info, PlaylistInfo) else ", ".join(quality.resolution_label for quality in info.qualities[:3]) or "sound"
+            detail = _described(info)
             outcome = "works" if kind == site.kind or site.kind not in PLAYABLE else "FAILS"
-            if outcome == "FAILS":
+            if site.kind == "not working" and kind == "photos":
+                outcome, detail = "known", "only the pictures around it"
+            elif outcome == "FAILS":
                 detail = f"opened as {kind}"
             elif folder is not None and site.kind in {"video", "audio"}:
                 detail = _save(engine, site, link, folder, info.duration)
+            elif folder is not None and site.kind == "photos":
+                detail += f", {_save_photo(engine, site, link, folder)}"
         except AppError as error:
             detail, how = f"{error.code}: {error.message}", ""
             if error.code == "unexpected":
@@ -157,6 +179,8 @@ def report(results: list[Result]) -> str:
         "yt-dlp knows far more sites than these, and ClipDock reads the page itself where yt-dlp has no answer.",
         "",
         "**Video:** " + names("video"),
+        "",
+        "**Photos:** " + names("photos"),
         "",
         "**Music and podcasts:** " + names("audio"),
         "",

@@ -543,6 +543,8 @@ class RowList(QTreeWidget, Themed):
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setMouseTracking(True)
         self.setItemDelegateForColumn(0, _Tick(self))
+        for column in range(1, columns):
+            self.setItemDelegateForColumn(column, _Aside(self))
         self.itemClicked.connect(self._turn_tick)
 
     @staticmethod
@@ -584,6 +586,23 @@ class RowList(QTreeWidget, Themed):
     def apply_colours(self, colours: Colours) -> None:
         self.colours = colours
         self.viewport().update()
+
+
+class _Aside(QStyledItemDelegate):
+    """The columns after the first: quieter, and with some air between them."""
+
+    def __init__(self, rows: RowList) -> None:
+        super().__init__(rows)
+        self._rows = rows
+
+    def sizeHint(self, option: Any, index: Any) -> QSize:
+        hint = super().sizeHint(option, index)
+        return QSize(hint.width() + 20 if index.data() else hint.width(), hint.height())
+
+    def initStyleOption(self, option: Any, index: Any) -> None:
+        super().initStyleOption(option, index)
+        if self._rows.colours is not None:
+            option.palette.setColor(QPalette.ColorRole.Text, colour(self._rows.colours.muted))
 
 
 class _Tick(QStyledItemDelegate):

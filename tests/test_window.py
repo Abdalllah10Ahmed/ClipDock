@@ -273,6 +273,9 @@ class PhotoTests(WindowTestCase):
         self.look("album")
         request = self.composer.requests()[0]
         self.assertEqual((request.photo_format, request.photo_side, request.photo_folder), (PhotoFormat.PNG, 1080, False))
+        self.assertEqual(self.composer.quality.itemText(0), "Smaller copy \u00b7 up to 1080 px", "a choice from last time is not hidden in the options")
+        self.composer.side.setCurrentIndex(0)
+        self.assertEqual(self.composer.quality.itemText(0), "Original")
 
     def test_a_saved_album_says_what_it_is(self) -> None:
         self.look("album")

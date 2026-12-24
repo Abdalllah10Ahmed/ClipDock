@@ -289,7 +289,7 @@ class Composer(QWidget, Themed):
         self.meta.setVisible(item or playlist or state == "reading")
         self.reading.setVisible(state == "reading")
         self.reading.set_percent(None if state == "reading" else 0.0)
-        self.message.setVisible(state == "error")
+        self.message.setVisible(state == "error" or item and bool(getattr(self.info, "note", "")))
         self.whole.setVisible(item and bool(getattr(self.info, "playlist_url", "")))
         self.stills.setText(f"This also has {_counted(self._photo_count, 'photo')}" if self._photo_count else "")
         self.stills.setVisible((item or playlist) and bool(self._photo_count) and self._mode is not DownloadMode.PHOTOS)
@@ -520,6 +520,7 @@ class Composer(QWidget, Themed):
 
     def _show_item(self, info: VideoInfo, mode: DownloadMode) -> None:
         self._show_mode(mode)
+        self.message.setText(info.note)
         self.grid.show_photos(info.photos, info.normalized_url)
         self._ask_for_sizes(info)
         self._describe_item()
@@ -739,15 +740,17 @@ class Composer(QWidget, Themed):
     def _photo_formats(self, photos: list[Photo]) -> list[tuple[str, Any]]:
         """The formats to choose from, without those that would change nothing."""
 
-        kinds = {photo.extension for photo in photos}
+        kinds, side = {photo.extension for photo in photos}, self.side.value
         kind = next(iter(kinds))[1:].upper() if len(kinds) == 1 else ""
         weight = self._weight(photos) if len(photos) == 1 else 0
-        entries: list[tuple[str, Any]] = [(" \u00b7 ".join(part for part in ("Original", kind, format_size(weight) if weight else "") if part), PhotoFormat.ORIGINAL)]
+        # Said here as well, or a choice from last week would go unnoticed.
+        limit = f"up to {side} px" if side and (not photos or any(max(photo.width or side + 1, photo.height or side + 1) > side for photo in photos)) else ""
+        entries: list[tuple[Any, ...]] = [("Smaller copy" if limit else "Original", kind, limit or (format_size(weight) if weight else ""), PhotoFormat.ORIGINAL)]
         if kinds != {".jpg"}:
-            entries.append(("JPG, opens everywhere", PhotoFormat.JPG))
+            entries.append(("JPG, opens everywhere", limit, PhotoFormat.JPG))
         if kinds != {".png"}:
-            entries.append(("PNG, a larger file", PhotoFormat.PNG))
-        return entries
+            entries.append(("PNG, a larger file", limit, PhotoFormat.PNG))
+        return [(" \u00b7 ".join(part for part in words if part), choice) for *words, choice in entries]
 
     def _on_side(self) -> None:
         self._preferences.put(settings.PHOTO_SIDE, self.side.value or 0)

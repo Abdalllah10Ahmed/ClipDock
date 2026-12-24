@@ -35,6 +35,8 @@ SMALLEST_SIDE = 400
 _FULL_SIZE: tuple[tuple[str, str, str], ...] = (
     ("pbs.twimg.com", r"([?&]name=)[\w]+", r"\g<1>orig"),
     ("pbs.twimg.com", r"\.(jpg|png|webp)(?::\w+)?$", r"?format=\1&name=orig"),
+    # "At most this large" is the one wish that is not part of the signature.
+    ("fbcdn.net", r"([?&])ctp=[^&]*&?", r"\1"),
     ("i.pinimg.com", r"/(?:\d+x\d*(?:_RS)?|\d+x)/", "/originals/"),
     ("preview.redd.it", r"^https://(?:\w+\.)?preview\.redd\.it/(?:[^/?]*-)?(\w+\.\w+)(?:\?.*)?$", r"https://i.redd.it/\1"),
     ("wikimedia.org", r"^https?://\w+\.wikimedia\.org/(.+?)/thumb/(.+)/[^/]+$", r"https://upload.wikimedia.org/\1/\2"),

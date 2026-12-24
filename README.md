@@ -1,6 +1,6 @@
 # ClipDock
 
-Paste a link, get the file. ClipDock is a Windows app that saves videos, music, subtitles and playlists from the web.
+Paste a link, get the file. ClipDock is a Windows app that saves videos, music, photos, subtitles and playlists from the web.
 
 [![CI](https://github.com/Abdalllah10Ahmed/ClipDock/actions/workflows/ci.yml/badge.svg)](https://github.com/Abdalllah10Ahmed/ClipDock/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/Abdalllah10Ahmed/ClipDock)](https://github.com/Abdalllah10Ahmed/ClipDock/releases/latest)
@@ -10,21 +10,22 @@ Paste a link, get the file. ClipDock is a Windows app that saves videos, music, 
 
 ## What it does
 
-- **Knows what you pasted.** A video, a song, a playlist, a channel or a whole message with links in it: ClipDock works it out and shows the title, the picture and one quality picker.
+- **Knows what you pasted.** A video, a song, a photo album, a playlist, a channel or a whole message with links in it: ClipDock works it out and shows the title, the picture, the size and one quality picker.
 - **Saves it the way you want.** Video as MP4, sound as MP3 with tags and cover art, subtitles as SRT or VTT, or just the thumbnail.
+- **Saves photos at full size.** From a post, an album or any web page, in the largest version the site has. Keep the original, or have it as JPG or PNG.
 - **Saves only the part you need.** Type 1:20 to 2:45 and that is what you get.
-- **Runs several downloads at once.** Each one can be paused, continued after a restart, or tried again.
+- **Never starts over.** Several downloads run at once, and each one can be paused and continued from the same byte, even after a restart.
 - **Keeps up with the sites.** They change every few weeks. ClipDock can update its download engine by itself, without a new version of the app.
 - **Sits in your browser.** One button sends the page you are looking at to ClipDock.
 
-Six looks: match Windows, Light, Dark, Glass, Dawn and Dusk.
+![Twelve looks, from Midnight to Pop](docs/screenshot-themes.png)
 
 <details>
 <summary>More pictures</summary>
 
+![The photos of a post](docs/screenshot-photos.png)
 ![A playlist](docs/screenshot-playlist.png)
 ![Several downloads](docs/screenshot-downloads.png)
-![The Glass theme](docs/screenshot-glass.png)
 
 </details>
 
@@ -44,9 +45,10 @@ Most of them. ClipDock uses [yt-dlp](https://github.com/yt-dlp/yt-dlp), which kn
 These never will, or not without help from you:
 
 - **Netflix, Spotify, Disney+ and similar.** They encrypt everything (DRM). ClipDock says so and stops.
-- **Private, members-only and age-restricted posts** need you to be signed in. Settings can use your Firefox sign-in or a cookies file. Chrome and Edge do not let other programs read theirs on Windows.
+- **Private, members-only and 18+ posts** only open when you are logged in. ClipDock can use your login from Firefox or from a cookies file; see "Videos that need an account" in Settings. Chrome and Edge do not let other programs read theirs on Windows.
 - **Sites that test for a real browser**, such as IMDb or Newgrounds, turn ClipDock away.
 - **Live streams** can be saved once they have ended.
+- **Photos are never larger than what the site hands out.** Instagram, for example, makes every photo smaller when it is uploaded, and nobody can get the lost part back.
 
 When a link fails, ClipDock says why, and offers the thing that helps if there is one.
 

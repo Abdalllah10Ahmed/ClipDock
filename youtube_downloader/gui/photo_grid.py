@@ -6,7 +6,7 @@ from typing import Any
 
 from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate
 
 from ..core.models import Photo, format_size
 from . import icons, pictures
@@ -16,6 +16,7 @@ from .widgets import Themed
 # How wide one photo is at least, and how many rows are seen without scrolling.
 TILE, ROWS = 122, 2
 GAP = 8
+_SCROLL_BAR = 10
 AT_ONCE = 4
 
 
@@ -115,12 +116,17 @@ class PhotoGrid(QListWidget, Themed):
     def _arrange(self) -> None:
         """Fill the width with whole photos, and show two rows and a bit."""
 
-        room = self.viewport().width() - 1
-        columns = max(3, room // TILE)
-        pitch = max(60, room // columns)
+        for scrolls in (False, True):
+            room = self.width() - 2 * self.frameWidth() - (_SCROLL_BAR if scrolls else 0) - 1
+            columns = max(3, room // TILE)
+            pitch = max(60, room // columns)
+            rows = -(-self.count() // columns) or 1
+            if rows <= ROWS:
+                break
+        # Decided here, because Qt would take room for a bar to see whether it needs one.
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn if scrolls else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         if self.gridSize().width() != pitch:
             self.setGridSize(QSize(pitch, pitch))
-        rows = -(-self.count() // columns) or 1
         self.setFixedHeight(int(min(rows, ROWS + 0.3) * pitch) + 2 * self.frameWidth() + GAP)
         self._load()
 

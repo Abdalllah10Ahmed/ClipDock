@@ -43,7 +43,7 @@ PHOTO_ROUTES = {
 # lets it in with an account, as Reddit does.
 _OWN_WAY_FIRST = re.compile(
     rf"{PHOTO_ROUTES['_x']}|https?://(?:[\w-]+\.)*(?:tiktok\.com/@[\w.-]*/photo/|facebook\.com/(?:photo|[^/?#]+/photos/)|flickr\.com/photos/[^/]+/(?:(?:sets|albums)/)?\d|"
-    r"threads\.(?:net|com)/(?:@[^/]+/post|t)/|reddit\.com/(?:(?:r|user)/[^/]+/)?(?:comments|gallery|s)/|wiki[mp]edia\.org/wiki/File:)".replace("(?P<id>", "(?:")
+    r"threads\.(?:net|com)/(?:@[^/]+/post|t)/|reddit\.com/(?:(?:r|user)/[^/]+/)?(?:comments|gallery|s)/|wiki[mp]edia\.org/wiki/File:[^?#]+\.(?i:jpe?g|png|gif|webp|tiff?|svg))".replace("(?P<id>", "(?:")
 )
 # Sites with a way in of their own, by the name of the method that knows it.
 ROUTES = {
@@ -215,6 +215,18 @@ def players(page: str) -> list[str]:
     return list(dict.fromkeys(unwrapped(f"https:{address}" if address.startswith("//") else address) for address in found))
 
 
+_VIDEO_ADDRESS = re.compile(r"(?i)/(?:videos?|watch|clips?|episodes?|podcasts?|live|tv|shorts|reels?|media-?player|audio|listen)(?:/|$|-)|[-/]video[-_]")
+
+
+def is_about_media(page: str, address: str) -> bool:
+    """Whether a page is there to play something, even if nobody can say what."""
+
+    return bool(
+        _VIDEO_ADDRESS.search(urlsplit(address).path) or meta(page, "og:type").startswith(("video", "music")) or meta(page, "twitter:card") == "player"
+        or next(declared(page), None) or re.search(r"<(?:video|audio)\b", page)
+    )
+
+
 def feeds(page: str, address: str) -> list[str]:
     links = [tag for tag in re.findall(r"<link\b[^>]*>", page, re.IGNORECASE) if "application/rss+xml" in tag]
     found = (re.search(r"href\s*=\s*[\"']([^\"']+)", tag) for tag in links)
@@ -244,6 +256,72 @@ def threads_post(page: str, code: str) -> dict[str, Any] | None:
             if post:
                 return post
     return None
+
+
+def facebook_post(page: str, address: str) -> dict[str, Any]:
+    """The photos and videos of the post, or the photo, that a Facebook page is about.
+
+    Such a page also holds other posts of the same author and of other people,
+    so only what belongs to this one is taken.
+    """
+
+    number = re.search(r"(\d{6,})/?$", meta(page, "og:url"))
+    wanted = {value for name, values in parse_qs(urlsplit(address).query).items() if name in {"fbid", "story_fbid", "v", "id"} for value in values} | ({number.group(1)} if number else set())
+    # The page's own post, posts with its number, and the photo that is open.
+    own: list[dict[str, Any]] = []
+    others: list[dict[str, Any]] = []
+
+    def find(node: Any) -> None:
+        if isinstance(node, dict):
+            if isinstance(node.get("node_v2"), dict):
+                own.append(node["node_v2"])
+                return
+            if node.get("post_id") in wanted and node.get("attachments") or node.get("id") in wanted and (isinstance(node.get("image"), dict) or isinstance(node.get("message"), dict)):
+                others.append(node)
+            node = list(node.values())
+        if isinstance(node, list):
+            for item in node:
+                if isinstance(item, (dict, list)):
+                    find(item)
+
+    for block in re.findall(r"<script[^>]+application/json[^>]*>(.*?)</script>", page, re.DOTALL):
+        if '"node_v2"' in block or '"Photo"' in block:
+            try:
+                find(json.loads(block))
+            except (ValueError, RecursionError):
+                continue
+
+    pictures: dict[str, list[dict[str, Any]]] = {}
+    names: dict[str, str] = {}
+    videos: list[str] = []
+    about = {"author": "", "text": ""}
+
+    def gather(node: Any, attached: bool = False) -> None:
+        if isinstance(node, dict):
+            kind, name = node.get("__typename"), str(node.get("id") or "")
+            if kind == "Video" and attached and name and name not in videos:
+                videos.append(name)
+            if kind == "Photo" and name:
+                sizes = [node[key] for key in ("viewer_image", "image", "photo_image", "full_image") if isinstance(node.get(key), dict) and node[key].get("uri")]
+                pictures.setdefault(name, []).extend(sizes)
+                names[name] = names.get(name) or str(node.get("accessibility_caption") or "").removeprefix("No photo description available.")
+            words = node.get("message")
+            if isinstance(words, dict) and words.get("text") and not about["text"]:
+                about["text"] = str(words["text"])
+            for actor in node.get("actors") or [node.get("owner")]:
+                if isinstance(actor, dict) and actor.get("name") and not about["author"]:
+                    about["author"] = str(actor["name"])
+            for key, value in node.items():
+                # Comments have pictures too.
+                if key not in {"feedback", "comments", "actors", "owner"} and isinstance(value, (dict, list)):
+                    gather(value, attached or key == "attachments")
+        elif isinstance(node, list):
+            for item in node:
+                gather(item, attached)
+
+    for story in own or others:
+        gather(story)
+    return {**about, "photos": [(versions, names[name]) for name, versions in pictures.items() if versions], "videos": videos}
 
 
 def reddit_post(page: str) -> dict[str, Any]:
@@ -278,6 +356,7 @@ def make_extractor() -> type:
     from yt_dlp.extractor import gen_extractor_classes
     from yt_dlp.extractor.common import InfoExtractor
     from yt_dlp.networking import Request
+    from yt_dlp.networking.exceptions import HTTPError
     from yt_dlp.utils import ExtractorError, UnsupportedError, int_or_none, parse_duration, smuggle_url
 
     class ClipDockPageIE(InfoExtractor):
@@ -287,6 +366,8 @@ def make_extractor() -> type:
 
         def _real_extract(self, url: str) -> dict[str, Any]:
             address = self._match_id(url)
+            # Whether something that may have been the video could not be reached.
+            self._missed = False
             return self._own_way(address) or self._any_page(address)
 
         def _own_way(self, address: str) -> dict[str, Any] | None:
@@ -332,14 +413,20 @@ def make_extractor() -> type:
             found = self._described(page, final, name) or self._embedded(page, final, response, about) or self._loose(page, final, name)
             if not found and not inner:
                 found = self._own_player(page, final)
+            if not found and self._missed and not inner:
+                raise ExtractorError("The connection timed out while looking at the video", expected=True)
             pictures, unsure = ([], []) if inner else photos.on_page(page, final)
-            if not found and (pictures := pictures or photos.large_ones(unsure, self._send, final)):
-                return self._album(pictures, **about)
             if not found:
-                raise UnsupportedError(address)
-            # A page with a video as well offers its photos on the side.
+                pictures = pictures or photos.large_ones(unsure, self._send, final)
+                playing = not comes_first(final) and is_about_media(page, final)
+                # One picture on the page of a video is what the video is
+                # announced with.  Nobody asked for that.
+                if len(pictures) < (2 if playing else 1):
+                    raise UnsupportedError(address)
+                return self._album(pictures, note="The video on this page could not be read. These are its photos." if playing else None, **about)
+            # A page with a video or a recording offers its photos on the side.
             if len(pictures) > 1:
-                about["photos"] = [photos.to_plain(picture) for picture in pictures]
+                about.update({"photos": [photos.to_plain(picture) for picture in pictures], "photos_aside": True})
             if len(found) == 1:
                 return {**about, **{key: value for key, value in found[0].items() if value is not None}}
             return self.playlist_result([{**about, **entry} if entry.get("formats") else entry for entry in found], name, about["title"])
@@ -351,8 +438,10 @@ def make_extractor() -> type:
             extension = urlsplit(address).path.lower().rsplit(".", 1)[-1]
             size = kind = None
             if extension not in _MANIFESTS:
-                response = self._request_webpage(address, name, note="Checking a file", errnote=False, fatal=False, headers={**headers, "Range": "bytes=0-0"})
-                if not response:
+                try:
+                    response = self._request_webpage(address, name, note="Checking a file", headers={**headers, "Range": "bytes=0-0"})
+                except ExtractorError as error:
+                    self._missed = self._missed or not isinstance(error.cause, HTTPError)
                     return None
                 kind = str(response.headers.get("Content-Type") or "").lower().split(";")[0]
                 size = int_or_none((response.headers.get("Content-Range") or "").rpartition("/")[2] or response.headers.get("Content-Length"))
@@ -574,20 +663,23 @@ def make_extractor() -> type:
             return self._album([photos.from_versions(sizes.get(name, [])) for name in wanted], id=match["id"], title=title_of(page) or f"Flickr {match['id']}", uploader=meta(page, "og:site_name") and None)
 
         def _facebook(self, address: str, match: re.Match[str]) -> dict[str, Any]:
-            page, final, _ = self._open(address, "facebook post")
-            text = plain(page)
-            found = {}
-            for block in re.finditer(r'"(?:viewer_image|image|photo_image|full_image)":\s*\{([^{}]*"uri"[^{}]*)\}', text):
-                try:
-                    item = json.loads("{" + block.group(1) + "}")
-                except ValueError:
-                    continue
-                if (item.get("width") or 0) >= photos.SMALLEST_SIDE:
-                    key = urlsplit(str(item["uri"])).path.rsplit("/", 1)[-1]
-                    if key not in found or (item.get("width") or 0) > found[key]["width"]:
-                        found[key] = item
-            pictures = [photos.from_versions([item]) for item in found.values()] or [Photo(shown) for shown in [meta(page, "og:image")] if shown]
-            return self._album(pictures, id=re.sub(r"\W+", "", urlsplit(final).path + urlsplit(final).query)[-24:] or "facebook", title=title_of(page).removesuffix(" | Facebook") or "Facebook photo")
+            for _ in range(3):
+                # Now and then the page comes without anything in it.
+                page, final, _ = self._open(address, "facebook post")
+                post = facebook_post(page, final)
+                if post["photos"] or post["videos"]:
+                    break
+            else:
+                self.raise_login_required("This content is only available for registered users")
+            if post["videos"] and not post["photos"]:
+                # A post that shares somebody's video.
+                return self.url_result(f"https://www.facebook.com/watch/?v={post['videos'][0]}", "Facebook")
+            pictures = [photos.from_versions(versions, name) for versions, name in post["photos"]]
+            heading = title_of(page).removesuffix(" | Facebook")
+            author = post["author"] or ("" if heading == "Facebook" else heading)
+            title = " - ".join(part for part in (author, " ".join((post["text"] or meta(page, "og:description")).split())) if part)[:110].rstrip(" -")
+            number = next(iter(re.findall(r"\d{6,}", urlsplit(final).query + meta(page, "og:url"))), "") or re.sub(r"\W+", "", urlsplit(final).path)[-24:]
+            return self._album(pictures, id=number or "facebook", title=title or "Facebook photo", uploader=author or None)
 
         def _telegram(self, address: str, match: re.Match[str]) -> dict[str, Any]:
             place = f"{match['channel']}/{match['id']}"

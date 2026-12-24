@@ -8,21 +8,27 @@ A new window, a new engine underneath it, and a lot less code. History and setti
 
 ### New
 
-- **Paste, and it reads itself.** There is no Fetch button any more. ClipDock works out whether a link is a video, a song, a playlist, a channel or a picture, and shows a card with its thumbnail, its title and one quality picker. All six modes are still there for when you want something else from it.
+- **Paste, and it reads itself.** There is no Fetch button any more. ClipDock works out whether a link is a video, a song, photos, a playlist or a channel, and shows a card with its thumbnail, its title and one quality picker. Every mode is still there for when you want something else from it.
+- **Photos.** Posts and albums from Instagram, Facebook, X, TikTok, Threads, Reddit, Pinterest, Flickr and others, the pictures of any web page, and links straight to a picture. ClipDock looks for the largest version the site has, shows how large it is, and saves it untouched, or as JPG or PNG, or made smaller. An album can be ticked photo by photo.
 - **Several downloads at once,** one to six. Each has its own pause, continue, retry and cancel, and all of them survive a restart.
-- **Save only a part,** such as 1:20 to 2:45, cut to the frame.
+- **Pause and continue without losing anything.** A download goes on from the same byte, also after a restart, and its card says how far it is: "Paused, 43%, 120 MB of 280 MB".
+- **Sizes before you download,** for sites that do not state them as well, and for every video of a playlist with a total for the ticked ones.
+- **Save only a part,** such as 1:20 to 2:45, cut to the frame. Only that part is fetched, and the graphics card does the encoding where it can.
 - **The download engine updates by itself.** Newer versions of yt-dlp are fetched from PyPI, checked, tried out in a separate process and only then used. No new ClipDock is needed when a site changes.
 - **Many more sites.** Requests can look like a browser's (curl_cffi), YouTube's challenge is solved locally (QuickJS), and when yt-dlp has no answer ClipDock reads the page itself. Threads, Reddit, Vimeo, Bloomberg, Reuters, IGN, NPR, NHL, Formula 1, Substack and others work that way now. `docs/SITES.md` has the tested list.
-- **Sites that need an account** can use your Firefox sign-in or a cookies file. It is only sent after a site has asked for it.
-- **A browser button** that sends the open page to ClipDock.
+- **Videos that need an account** can use your Firefox login or a cookies file. It is only sent after a site has asked for it.
+- **A browser button** that sends the open page to ClipDock and brings its window to the front.
 - **Automatic subtitles,** next to the ones authors write.
-- **Themes:** match Windows, Light, Dark, Glass, Dawn and Dusk.
+- **Eleven themes and "match Windows",** chosen from small pictures of the window: Light, Dark, Midnight, Glass, Aurora, Dawn, Dusk, Paper, Matcha, Mocha and Pop. "Match Windows" also takes over the accent colour of Windows.
 
 ### Changed
 
-- Failures say what happened and offer the button that helps: sign in, update the engine, install FFmpeg or try again.
+- Failures say what happened and offer the button that helps: use a login, update the engine, install FFmpeg or try again.
 - A site that does not answer is given up on much sooner, dead addresses are skipped, and `http://` addresses are tried over `https://` first. On some connections that turns a minute into two seconds.
-- Playlists open without reading every video first, so sizes are no longer shown for each one.
+- Playlists open without reading every video first. The sizes follow, a few at a time.
+- Short links, such as the ones phones share, are followed before anything else, so they open as what they lead to.
+- Reddit posts open much sooner, because ClipDock no longer waits to be refused before it takes the way that works without an account.
+- What the mouse is over lights up softly, and nothing keeps a coloured box after a click. Rings are only shown to people who use the keyboard.
 - Starting with Windows is off unless you tick it in the installer. If 0.5 turned it on, installing 0.6 turns it off again.
 - The program is smaller, because the parts of Qt it never used are left out.
 
@@ -34,13 +40,14 @@ A new window, a new engine underneath it, and a lot less code. History and setti
 - Leaving "merge audio" unticked no longer saves a video without sound.
 - SRT works on sites that only have VTT.
 - The progress bar no longer shows 100% before anything has arrived.
+- The size of a YouTube video is the real one. It used to be about twice too large.
 - Removing FFmpeg works, a damaged copy is repaired, and closing the window while it downloads no longer breaks it.
 - The update prompt no longer claims that a download is running when none is.
 - A dropped connection in the middle of a file is retried instead of ending the download.
 
 ### Removed
 
-- Eight of the ten themes, the history window (the download list replaces it) and the Fetch button.
+- The ten old themes, the history window (the download list replaces it) and the Fetch button.
 
 ## [0.5.3] - 2026-11-15
 

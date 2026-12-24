@@ -15,11 +15,10 @@ import urllib.request
 import zlib
 from collections import OrderedDict
 from concurrent.futures import Future
-from concurrent.futures import TimeoutError as NotYet
 from dataclasses import dataclass, replace
 from io import StringIO
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.parse import unquote, urlsplit
 
 from . import clips, formats, links, measure, network, pages, photos, staging, ytdlp
@@ -52,6 +51,8 @@ _SIGN_IN_CODES = frozenset({"login_required", "age_restricted", "verification_re
 # the site.  "not_found" is among them because an address yt-dlp worked out can
 # be gone while the page is fine; a site that says "removed" is believed.
 _PAGE_CODES = frozenset({"unsupported_url", "extractor_changed", "refused", "verification_required", "not_found", "download_failed", "no_media", "format_unavailable", "site_down"})
+# Failures of what yt-dlp knows about a site: there is something to play there.
+_MEDIA_CODES = frozenset({"extractor_changed", "site_down", "download_failed", "format_unavailable"})
 # Failures that say more about the way a site was read than about the link.
 _OUT_OF_DATE_CODES = frozenset({"unexpected", "extractor_changed", "download_failed", "unsupported_url", "refused", "verification_required"})
 # Answers that solving YouTube's challenge would not change.
@@ -454,6 +455,9 @@ class Engine:
                     raw = tidy(raw) if tidy else raw
                 if not isinstance(raw, dict) or raw.get("entries") is not None and not any(raw["entries"]):
                     raise failure("no_media")
+                if first_problem is not None and first_problem.code in _MEDIA_CODES and raw.get("photos") and not raw.get("formats") and not pages.has_route(url):
+                    # A song that cannot be had is not replaced by its cover.
+                    raise first_problem
                 return raw, via
             except Exception as error:
                 if relay.cancelled:
@@ -555,14 +559,17 @@ class Engine:
         thumbnail, pictures = formats.largest_thumbnail(raw), _photos_in(raw)
         if not (qualities or audio or pictures or thumbnail and not _keeps_photos(url, via)):
             raise failure("no_media")
+        aside = bool(raw.get("photos_aside"))
+        about_photos = bool(pictures) and not qualities and not aside
         self._recent.put((url, entry, "quick" in via), {key: value for key, value in raw.items() if key not in _CHOSEN} if raw.get("formats") else raw)
         self._ways[url] = via
         return VideoInfo(
             video_id=str(raw.get("id") or raw.get("display_id") or url),
-            title=re.sub(r"^Video by ", "Photo by ", _tidy_title(raw)) if pictures and not qualities else _tidy_title(raw),
+            title=re.sub(r"^Video by ", "Photo by ", _tidy_title(raw)) if about_photos else _tidy_title(raw),
             duration=duration,
-            thumbnail_url=(pictures[0].preview or pictures[0].url) if pictures and not qualities else thumbnail,
+            thumbnail_url=(pictures[0].preview or pictures[0].url) if about_photos else thumbnail,
             photos=pictures,
+            photos_aside=aside,
             qualities=qualities,
             audio_available=audio,
             is_live=bool(raw.get("is_live")),
@@ -572,6 +579,7 @@ class Engine:
             site=links.site_name(url),
             uploader=_one_line(raw.get("channel") or raw.get("uploader") or raw.get("artist") or ""),
             entry_index=entry,
+            note=str(raw.get("note") or ""),
             via=via,
         )
 
@@ -613,7 +621,7 @@ class Engine:
                 relay,
             )
         mode = request.media
-        if mode is DownloadMode.VIDEO and not info.qualities and info.photos:
+        if mode is DownloadMode.VIDEO and info.only_photos:
             # A batch is asked for as videos, but a photo post is still wanted.
             mode = DownloadMode.PHOTOS
         return self._save_one(self._resolve(request, info, mode, request.quality), relay, kept)
@@ -1003,35 +1011,39 @@ class Engine:
             except OSError as error:
                 raise StorageError("The download folder cannot be written to.") from error
             relay.emit("starting", None, "Starting", work=str(work))
-            with self._new_ydl(self._options(relay, info.via)) as ydl:
-                send = _sender(ytdlp.load(), ydl)
-                for place, number in enumerate(wanted):
-                    if number in saved:
-                        continue
-                    words = f"Photo {place + 1} of {len(wanted)}" if len(wanted) > 1 else "Downloading"
-                    share = 100 / len(wanted)
-                    part = _PhotoRelay(relay, place * share, share, words)
-                    try:
-                        file = self._fetch_photo(info.photos[number], info.normalized_url, send, work / f"photo-{number}", part)
-                        file = self._convert_photo(file, request, part)
-                    except CancelledError:
-                        raise
-                    except Exception as error:
-                        relay.check_cancelled()
-                        mapped = friendly_error(error)
-                        if mapped.code in {"disk_full", "storage_error", "missing_dependency"}:
-                            raise mapped from error
-                        safe_log_error(self._logger, error, operation="photo")
-                        failures.append(mapped)
-                        continue
-                    stem = f"{name} {place + 1:0{len(str(len(wanted)))}d}" if len(wanted) > 1 else name
-                    target = _free_name(folder, stem, info.video_id, file.suffix)
-                    try:
-                        _move(file, target)
-                    finally:
-                        staging.names.release(target)
-                    saved[number] = target
-                    relay.emit("downloading", min(ALMOST, (place + 1) * share), words, item=ItemUpdate(str(number), target.stem, "saved", target), force=True)
+            for photos_now, via in self._photos_twice(info, relay):
+                failures = []
+                with self._new_ydl(self._options(relay, via)) as ydl:
+                    send = _sender(ytdlp.load(), ydl)
+                    for place, number in enumerate(wanted):
+                        if number in saved:
+                            continue
+                        words = f"Photo {place + 1} of {len(wanted)}" if len(wanted) > 1 else "Downloading"
+                        share = 100 / len(wanted)
+                        part = _PhotoRelay(relay, place * share, share, words)
+                        try:
+                            file = self._fetch_photo(photos_now[number], info.normalized_url, send, work / f"photo-{number}", part)
+                            file = self._convert_photo(file, request, part)
+                        except CancelledError:
+                            raise
+                        except Exception as error:
+                            relay.check_cancelled()
+                            mapped = friendly_error(error)
+                            if mapped.code in {"disk_full", "storage_error", "missing_dependency"}:
+                                raise mapped from error
+                            safe_log_error(self._logger, error, operation="photo")
+                            failures.append(mapped)
+                            continue
+                        stem = f"{name} {place + 1:0{len(str(len(wanted)))}d}" if len(wanted) > 1 else name
+                        target = _free_name(folder, stem, info.video_id, file.suffix)
+                        try:
+                            _move(file, target)
+                        finally:
+                            staging.names.release(target)
+                        saved[number] = target
+                        relay.emit("downloading", min(ALMOST, (place + 1) * share), words, item=ItemUpdate(str(number), target.stem, "saved", target), force=True)
+                if not failures:
+                    break
         finally:
             staging.discard(work)
             if folder != output_dir and not saved:
@@ -1043,6 +1055,22 @@ class Engine:
         paths = tuple(saved[number] for number in wanted if number in saved)
         warning = f"{len(paths)} of {len(wanted)} photos were saved. {failures[0].message}" if failures else ""
         return DownloadResult(paths[0], DownloadMode.PHOTOS, paths, warning)
+
+    def _photos_twice(self, info: VideoInfo, relay: ProgressRelay) -> Iterator[tuple[tuple[Photo, ...], tuple[str, ...]]]:
+        """The photos as they were read, and once more: many addresses only work for some hours."""
+
+        yield info.photos, info.via
+        if len(info.photos) == 1 and info.photos[0].url == info.normalized_url:
+            return
+        self._recent.drop((info.normalized_url, info.entry_index, info.rough))
+        try:
+            fresh = self._inspect(info.normalized_url, relay)
+        except CancelledError:
+            raise
+        except AppError:
+            return
+        if len(fresh.photos) == len(info.photos):
+            yield fresh.photos, fresh.via if isinstance(fresh, VideoInfo) else info.via
 
     def _fetch_photo(self, photo: Photo, referer: str, send: photos.Send, target: Path, relay: ProgressRelay) -> Path:
         """Download one picture, trying its other addresses when one fails."""
