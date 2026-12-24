@@ -85,7 +85,7 @@ cd ClipDock
 .\scripts\build_installer.ps1                                   # dist\ClipDock-Setup.exe
 ```
 
-[dev/ARCHITECTURE.md](dev/ARCHITECTURE.md) explains how it is put together, and [dev/CHANGELOG.md](dev/CHANGELOG.md) what changed.
+[PROJECT.md](PROJECT.md) is the place to start: what has been decided and where things stand. [dev/ARCHITECTURE.md](dev/ARCHITECTURE.md) explains how the code works, and [dev/CHANGELOG.md](dev/CHANGELOG.md) what changed.
 
 ## Please
 

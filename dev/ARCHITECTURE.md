@@ -1,5 +1,7 @@
 # How ClipDock is put together
 
+What the project is and where it stands is in [PROJECT.md](../PROJECT.md).
+
 Two packages. `core` knows about links, sites and files and never imports Qt. `gui` is the window. Everything slow runs in a thread of its own and reports back with Qt signals.
 
 ## A link's way through
@@ -68,6 +70,8 @@ Whether real sites work is a different question with a different answer every we
 1. Update the pin in `requirements.txt`, then run `scripts\setup.ps1`, the tests and `tools\check_sites.py --report docs\SITES.md`.
 2. Change the version in `youtube_downloader/__init__.py` and `scripts/clipdock.iss`; a test compares them. Add the changes to `dev/CHANGELOG.md`.
 3. Run `scripts\build_installer.ps1`. It builds the program, starts it once to check it, packs it and prints the SHA-256.
-4. Attach `dist\ClipDock-Setup.exe` to a GitHub release tagged `v` and the version, and mark it as the latest. The update check in the app, also in older versions, asks GitHub for the latest release and looks for exactly that file name.
+4. Push `main` and wait until the tests on GitHub pass.
+5. Make a GitHub release tagged `v` and the version, as a draft first. Attach `dist\ClipDock-Setup.exe`, compare its SHA-256, and only then publish it and mark it as the latest. The update check in the app, also in older versions, asks GitHub for the latest release and looks for exactly that file name, so a release without the file would be announced and could not be installed.
+6. Bring "Where it stands" in `PROJECT.md` up to date.
 
 The installer's two pictures come from `tools/make_icon.py --installer-dir scripts/installer`.
