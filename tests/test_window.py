@@ -290,6 +290,22 @@ class PhotoTests(WindowTestCase):
         self.assertEqual((len(self.downloads.jobs), len(job.record.files)), (2, 3), "the first download keeps its files")
         self.assertEqual(sorted(path.name for path in self.folder.iterdir() if path.name[0] != "."), ["My album", "My album [album]"])
 
+    def test_a_paused_album_says_how_much_of_it_is_there(self) -> None:
+        self.look("mixed")
+        self.composer.stills.click()
+        self.assertTrue(wait(lambda: not self.composer.is_busy))
+        self.site.refusals = {"/photo-3.png": [503, 2]}
+        with mock.patch.object(engine_module, "_backoff", lambda n: 0.6):
+            self.composer.download.click()
+            job = next(iter(self.downloads.jobs.values()))
+            card = self.window.list.cards[job.record.id]
+            self.assertTrue(wait(lambda: len(job.record.files) == 2))
+            card.pause.click()
+            self.assertEqual(card.status.text(), "site.test \u00b7 Photos \u00b7 Paused \u00b7 2 of 3 saved \u00b7 67%")
+            card.resume.click()
+            self.finish()
+        self.assertEqual((job.state, job.record.total, len(job.record.files)), ("complete", 3, 3))
+
     def test_a_batch_recognises_photos_by_itself(self) -> None:
         self.paste(f"{link('one')}\n{link('album')}")
         self.composer.download.click()

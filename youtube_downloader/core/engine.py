@@ -13,8 +13,9 @@ import time
 import urllib.error
 import urllib.request
 import zlib
-from collections import OrderedDict
-from concurrent.futures import Future
+from collections import Counter, OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from io import StringIO
 from pathlib import Path
@@ -82,6 +83,7 @@ _BROWSER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 # Every look costs a few kilobytes.  The rest is looked at when it is saved.
 MOST_LOOKED_AT = 60
+PHOTOS_AT_ONCE = 4
 
 
 def detect_js_runtimes() -> dict[str, dict[str, str]]:
@@ -508,6 +510,13 @@ class Engine:
             return replace(self._describe_video(item, url, via, entry or place), photos=tuple(pictures))
         title = _one_line(raw.get("title") or raw.get("uploader") or "Playlist")
         videos = [video for position, item in videos_only[:MAX_PLAYLIST_VIDEOS] if (video := self._describe_entry(item, url, via, position, title))]
+        # The videos of one post are all called the same.
+        same = Counter(video.title for video in videos if video.qualities)
+        turn: Counter[str] = Counter()
+        for place, video in enumerate(videos):
+            if video.qualities and same[video.title] > 1:
+                turn[video.title] += 1
+                videos[place] = replace(video, title=f"{video.title} ({turn[video.title]})")
         if not any(video.selectable for video in videos):
             raise ExtractionError("Nothing in this playlist can be downloaded.", code="empty_playlist", action=ACTION_NONE)
         return PlaylistInfo(
@@ -757,27 +766,18 @@ class Engine:
         if kept and kept.format and "format" in plan.options:
             # What the pieces were made with, even if this version would choose otherwise.
             plan.options["format"] = kept.format
-        while not staging.names.claim(work, may_exist=True, leaving=lambda: relay.cancelled):
-            if not staging.names.is_leaving(work):
-                raise DownloadFailure("This is already downloading to that folder.", code="duplicate", action=ACTION_NONE)
-            relay.wait(0.05)  # it was paused a moment ago and is letting go
-        finished = False
-        try:
+        with _working_in(work, relay):
+            finished = False
             try:
-                staging.prepare(work)
-            except OSError as error:
-                raise StorageError("The download folder cannot be written to.") from error
-            relay.emit("starting", None, "Starting", work=str(work))
-            if staging.has_older_pieces(work):
-                staging.adopt_older_pieces(work, self._file_name(info))
-            self._logger.info("download_started mode=%s continued=%s", request.mode.value, _has_pieces(work))
-            result = self._run(request, plan, work, output_dir, relay)
-            finished = True
-            return result
-        finally:
-            staging.names.release(work)
-            if finished or not _has_pieces(work):
-                staging.discard(work)
+                if staging.has_older_pieces(work):
+                    staging.adopt_older_pieces(work, self._file_name(info))
+                self._logger.info("download_started mode=%s continued=%s", request.mode.value, _has_pieces(work))
+                result = self._run(request, plan, work, output_dir, relay)
+                finished = True
+                return result
+            finally:
+                if finished or not _has_pieces(work):
+                    staging.discard(work)
 
     def _file_name(self, info: VideoInfo) -> str:
         """The title as a file name, which yt-dlp knows every Windows rule for."""
@@ -998,54 +998,44 @@ class Engine:
         wanted = [number for number in (range(len(info.photos)) if request.photo_numbers is None else request.photo_numbers) if 0 <= number < len(info.photos)]
         if not wanted:
             raise UnsupportedContentError("There are no photos here.", code="no_media")
+        work = staging.work_folder(output_dir, info.site, info.video_id, "photos", wanted)
+        with _working_in(work, relay):
+            try:
+                return self._save_album(request, wanted, output_dir, work, relay)
+            finally:
+                staging.discard(work)
+
+    def _save_album(self, request: DownloadRequest, wanted: list[int], output_dir: Path, work: Path, relay: ProgressRelay) -> DownloadResult:
+        info, name = request.info, self._file_name(request.info)
         saved = {number: Path(path) for number, path in request.saved_photos if number in wanted and Path(path).is_file()}
-        name = self._file_name(info)
         folder = output_dir
         if len(wanted) > 1 and request.photo_folder:
             folder = next(iter(saved.values())).parent if saved else _own_folder(output_dir, name, info.video_id)
-        work = staging.work_folder(output_dir, info.site, info.video_id, "photos", wanted)
         failures: list[AppError] = []
         try:
-            try:
-                staging.prepare(work)
-            except OSError as error:
-                raise StorageError("The download folder cannot be written to.") from error
-            relay.emit("starting", None, "Starting", work=str(work))
+            album = _Album(relay, len(wanted), saved)
             for photos_now, via in self._photos_twice(info, relay):
                 failures = []
-                with self._new_ydl(self._options(relay, via)) as ydl:
-                    send = _sender(ytdlp.load(), ydl)
-                    for place, number in enumerate(wanted):
-                        if number in saved:
-                            continue
-                        words = f"Photo {place + 1} of {len(wanted)}" if len(wanted) > 1 else "Downloading"
-                        share = 100 / len(wanted)
-                        part = _PhotoRelay(relay, place * share, share, words)
-                        try:
-                            file = self._fetch_photo(photos_now[number], info.normalized_url, send, work / f"photo-{number}", part)
-                            file = self._convert_photo(file, request, part)
-                        except CancelledError:
-                            raise
-                        except Exception as error:
-                            relay.check_cancelled()
-                            mapped = friendly_error(error)
-                            if mapped.code in {"disk_full", "storage_error", "missing_dependency"}:
-                                raise mapped from error
-                            safe_log_error(self._logger, error, operation="photo")
-                            failures.append(mapped)
-                            continue
-                        stem = f"{name} {place + 1:0{len(str(len(wanted)))}d}" if len(wanted) > 1 else name
-                        target = _free_name(folder, stem, info.video_id, file.suffix)
-                        try:
-                            _move(file, target)
-                        finally:
-                            staging.names.release(target)
-                        saved[number] = target
-                        relay.emit("downloading", min(ALMOST, (place + 1) * share), words, item=ItemUpdate(str(number), target.stem, "saved", target), force=True)
+                missing = [number for number in wanted if number not in saved]
+                for number, file, error in self._fetch_photos(photos_now, missing, via, request, work, album):
+                    if error is not None or file is None:
+                        mapped = friendly_error(error or RuntimeError())
+                        if mapped.code in {"disk_full", "storage_error", "missing_dependency"}:
+                            raise mapped from error
+                        safe_log_error(self._logger, mapped, operation="photo")
+                        failures.append(mapped)
+                        continue
+                    place = wanted.index(number) + 1
+                    target = _free_name(folder, f"{name} {place:0{len(str(len(wanted)))}d}" if len(wanted) > 1 else name, info.video_id, file.suffix)
+                    try:
+                        _move(file, target)
+                    finally:
+                        staging.names.release(target)
+                    saved[number] = target
+                    album.note(number, ItemUpdate(str(number), target.stem, "saved", target))
                 if not failures:
                     break
         finally:
-            staging.discard(work)
             if folder != output_dir and not saved:
                 staging.remove_if_empty(folder)
         if not saved:
@@ -1055,6 +1045,40 @@ class Engine:
         paths = tuple(saved[number] for number in wanted if number in saved)
         warning = f"{len(paths)} of {len(wanted)} photos were saved. {failures[0].message}" if failures else ""
         return DownloadResult(paths[0], DownloadMode.PHOTOS, paths, warning)
+
+    def _fetch_photos(self, found: tuple[Photo, ...], numbers: list[int], via: tuple[str, ...], request: DownloadRequest, work: Path, album: "_Album") -> Iterator[tuple[int, Path | None, Exception | None]]:
+        """Download photos side by side, and hand each over as it arrives.
+
+        They are small, so most of the time goes into asking for them.
+        """
+
+        here, opened = threading.local(), []
+
+        def fetch(number: int) -> Path:
+            if not hasattr(here, "send"):
+                opened.append(self._new_ydl(self._options(album.relay, via)))
+                here.send = _sender(ytdlp.load(), opened[-1])
+            part = _PhotoRelay(album, number)
+            return self._convert_photo(self._fetch_photo(found[number], request.info.normalized_url, here.send, work / f"photo-{number}", part), request, part)
+
+        try:
+            with ThreadPoolExecutor(max(1, min(PHOTOS_AT_ONCE, len(numbers)))) as pool:
+                jobs = {pool.submit(fetch, number): number for number in numbers}
+                try:
+                    for job in as_completed(jobs):
+                        album.relay.check_cancelled()
+                        error = job.exception()
+                        if isinstance(error, CancelledError):
+                            raise error
+                        yield jobs[job], None if error else job.result(), error  # type: ignore[misc]
+                finally:
+                    # Whatever ended this, the others need not go on.
+                    album.stopped = not all(job.done() for job in jobs)
+                    for job in jobs:
+                        job.cancel()
+        finally:
+            for ydl in opened:
+                ydl.close()
 
     def _photos_twice(self, info: VideoInfo, relay: ProgressRelay) -> Iterator[tuple[tuple[Photo, ...], tuple[str, ...]]]:
         """The photos as they were read, and once more: many addresses only work for some hours."""
@@ -1153,20 +1177,64 @@ class Engine:
         return DownloadResult(target, DownloadMode.THUMBNAIL, (target,))
 
 
-class _PhotoRelay(ProgressRelay):
-    """One photo's progress, as its share of the whole post."""
+@contextmanager
+def _working_in(work: Path, relay: ProgressRelay) -> Iterator[None]:
+    """Have a work folder to oneself, also right after a pause."""
 
-    def __init__(self, parent: ProgressRelay, start: float, share: float, words: str) -> None:
+    while not staging.names.claim(work, may_exist=True, leaving=lambda: relay.cancelled):
+        if not staging.names.is_leaving(work):
+            raise DownloadFailure("This is already downloading to that folder.", code="duplicate", action=ACTION_NONE)
+        relay.wait(0.05)  # it was paused a moment ago and is letting go
+    try:
+        try:
+            staging.prepare(work)
+        except OSError as error:
+            raise StorageError("The download folder cannot be written to.") from error
+        relay.emit("starting", None, "Starting", work=str(work))
+        yield
+    finally:
+        staging.names.release(work)
+
+
+class _Album:
+    """The bar of several photos that arrive at the same time."""
+
+    def __init__(self, relay: ProgressRelay, total: int, saved: dict[int, Path]) -> None:
+        self.relay, self._total, self._saved = relay, total, saved
+        self._shares = dict.fromkeys(saved, 100.0)
+        self._lock = threading.Lock()
+        # Set when the ones that are still on their way are no longer wanted.
+        self.stopped = False
+
+    def report(self, number: int, percent: float | None, message: str, done: float, size: float, force: bool) -> None:
+        with self._lock:
+            self._shares[number] = max(self._shares.get(number, 0.0), percent or 0.0)
+            if self._total > 1:
+                counted = f"{len(self._saved)} of {self._total}"
+                message = counted if message == "Downloading" else f"{counted}, {message[:1].lower()}{message[1:]}"
+            self.relay.emit("downloading", min(ALMOST, sum(self._shares.values()) / self._total), message, done=done, size=size, force=force)
+
+    def note(self, number: int, item: ItemUpdate) -> None:
+        with self._lock:
+            self._shares[number] = 100.0
+            words = f"{len(self._saved)} of {self._total}" if self._total > 1 else "Downloading"
+            self.relay.emit("downloading", min(ALMOST, sum(self._shares.values()) / self._total), words, item=item, force=True)
+
+
+class _PhotoRelay(ProgressRelay):
+    """One photo of an album."""
+
+    def __init__(self, album: _Album, number: int) -> None:
         super().__init__(None, None)
-        self._parent, self._start, self._share, self._words = parent, start, share, words
+        self._album, self._number = album, number
 
     @property
     def cancelled(self) -> bool:
-        return self._parent.cancelled
+        return self._album.stopped or self._album.relay.cancelled
 
     def emit(self, phase: str, percent: float | None, message: str, *, done: float = 0, size: float = 0, force: bool = False, **_: Any) -> None:
-        words = self._words if message == "Downloading" else f"{self._words}, {message[:1].lower()}{message[1:]}" if self._words != "Downloading" else message
-        self._parent.emit("downloading", min(ALMOST, self._start + self._share * (percent or 0) / 100), words, done=done, size=size, force=force)
+        self.check_cancelled()
+        self._album.report(self._number, percent, message, done, size, force)
 
 
 class _ItemRelay(ProgressRelay):

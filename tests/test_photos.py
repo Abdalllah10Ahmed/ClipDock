@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import struct
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -234,6 +235,7 @@ class ReadingTests(SiteTestCase):
         several = self.engine._describe({**post, "entries": [clip, still, clip]}, address, ())
         self.assertIsInstance(several, PlaylistInfo)
         self.assertEqual(([video.entry_index for video in several.videos], len(several.photos), several.album.only_photos), ([1, 3], 1, True))
+        self.assertEqual([video.title for video in several.videos], ["Video by nasa (1)", "Video by nasa (2)"])
 
 
 class RouteTests(unittest.TestCase):
@@ -407,7 +409,14 @@ class SavingTests(SiteTestCase):
         self.assertEqual(self.names(), [])
         self.assertEqual([path for path in self.folder.iterdir() if path.name != ".clipdock-parts"], [], "no empty folder is left")
 
-    def test_a_stopped_album_goes_on_with_the_next_photo(self) -> None:
+    def test_photos_of_an_album_arrive_side_by_side(self) -> None:
+        request = self.request()
+        self.site.delay = 0.5
+        begun = time.monotonic()
+        self.engine.download(request)
+        self.assertLess(time.monotonic() - begun, 6 * 0.5, "two requests for each of three photos, one after another")
+
+    def test_a_stopped_album_goes_on_where_it_was(self) -> None:
         request = self.request()
         record = record_for(request)
         saved = []
@@ -420,10 +429,11 @@ class SavingTests(SiteTestCase):
         with self.assertRaises(CancelledError):
             self.engine.download(request, progress=progress, cancel_check=lambda: len(saved) >= 2)
         self.assertEqual(len(self.names()), 2)
+        missing = next(name for number, name in enumerate(("/photo-1.jpg", "/photo-2.jpg", "/photo-3.png")) if number not in {int(item.video_id) for item in saved})
         self.site.served.clear()
         self.engine.download(request_from(record))
         self.assertEqual(self.names(), ["My album/My album 1.jpg", "My album/My album 2.jpg", "My album/My album 3.png"])
-        self.assertEqual({path for path in self.site.served if path.startswith("/photo")}, {"/photo-3.png"})
+        self.assertEqual({path for path in self.site.served if path.startswith("/photo")}, {missing})
 
     def test_the_bar_only_moves_forward(self) -> None:
         seen = []

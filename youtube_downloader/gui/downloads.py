@@ -12,7 +12,7 @@ from ..core import history, staging
 from ..core.engine import Engine
 from ..core.errors import AppError, CancelledError
 from ..core.history import CANCELLED, COMPLETE, FAILED, INTERRUPTED, PARTIAL, PAUSED, QUEUED, RUNNING, History, Record
-from ..core.models import AnyRequest, DownloadMode, DownloadResult, PlaylistDownloadResult, PlaylistInfo, ProgressEvent
+from ..core.models import AnyRequest, DownloadMode, DownloadResult, PlaylistDownloadResult, PlaylistInfo, ProgressEvent, VideoInfo
 from .tasks import Task
 
 MOST_AT_ONCE = 6
@@ -231,9 +231,9 @@ class Downloads(QObject):
             info = event.info
             record.title, record.site, record.thumbnail = info.title, info.site or record.site, info.thumbnail_url or ""
             record.duration = getattr(info, "duration", None)
-            if isinstance(info, PlaylistInfo):
+            if isinstance(info, PlaylistInfo) and record.mode != DownloadMode.PHOTOS.value:
                 record.total = len(info.selectable_videos)
-            elif record.mode == DownloadMode.PHOTOS.value or info.only_photos and record.mode == DownloadMode.VIDEO.value:
+            elif record.mode == DownloadMode.PHOTOS.value or isinstance(info, VideoInfo) and info.only_photos and record.mode == DownloadMode.VIDEO.value:
                 # A batch does not know which of its links are photos.
                 record.mode, record.total = DownloadMode.PHOTOS.value, len(record.request.get("photo_numbers") or info.photos)
                 record.detail = history.detail_of(DownloadMode.PHOTOS, record.request)

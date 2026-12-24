@@ -1,4 +1,4 @@
-ClipDock 0.6.0 saves videos, music, thumbnails and subtitles from the links you
+ClipDock 0.6.0 saves videos, music, photos and subtitles from the links you
 paste. It installs for you only and does not need an administrator.
 
 
