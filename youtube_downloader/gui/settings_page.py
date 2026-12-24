@@ -68,7 +68,7 @@ class SettingsPage(QWidget):
             ("ClipDock", self.app_text, Button("Check", action=upkeep.check_app)),
             ("Download engine", self.engine_text, self.engine_back, Button("Update", action=upkeep.check_engine)),
             ("FFmpeg", self.ffmpeg_text, self.ffmpeg_button),
-            ("Tell me about new versions", label("Asks GitHub once each time ClipDock starts.", "muted", wrap=True), self.auto_app),
+            ("Tell me about new versions", label("Asks GitHub for ClipDock and PyPI for its download engine, once each time it starts.", "muted", wrap=True), self.auto_app),
             ("Update the engine by itself", label("Downloads yt-dlp from PyPI and checks it before using it.", "muted", wrap=True), self.auto_engine),
         ))
 
