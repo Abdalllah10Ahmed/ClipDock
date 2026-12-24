@@ -6,6 +6,8 @@ import re
 import struct
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -105,6 +107,29 @@ class HandOverTests(unittest.TestCase):
             second = subprocess.Popen([sys.executable, "-c", code, text], cwd=ROOT)
             self.assertTrue(wait(lambda: second.poll() is not None, 20))
             self.assertEqual((second.returncode, received.pop()), (0, expected))
+
+    def test_a_window_that_does_not_react_is_not_waited_for_forever(self) -> None:
+        application()
+        first = OnlyOne("ClipDock-test-frozen")
+        first.listen()
+        begun = time.monotonic()
+        # Nobody runs the event loop of the first one meanwhile.
+        self.assertFalse(instance.hand_over("show", "ClipDock-test-frozen", patience=0.5))
+        self.assertLess(time.monotonic() - begun, 3)
+
+    def test_a_window_that_was_busy_still_gets_the_link_once(self) -> None:
+        application()
+        first, received, answers = OnlyOne("ClipDock-test-busy"), [], []
+        first.called.connect(lambda link, unread: received.append(link))
+        first.listen()
+        with mock.patch.object(instance, "_KNOCK", 0.3):
+            second = threading.Thread(target=lambda: answers.append(instance.hand_over(browser_button.link_to("https://youtu.be/abc"), "ClipDock-test-busy")))
+            second.start()
+            time.sleep(0.8)  # long enough for several knocks
+            self.assertTrue(wait(lambda: answers, 10))
+        second.join()
+        wait(lambda: False, 0.1)
+        self.assertEqual((answers, received), ([True], ["https://youtu.be/abc"]))
 
     def test_the_second_start_does_not_load_the_window(self) -> None:
         with mock.patch("youtube_downloader.core.instance.hand_over", return_value=True) as handed, mock.patch("youtube_downloader.gui.app.run", side_effect=AssertionError("opened")):
