@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 import unittest
 from unittest import mock
@@ -338,6 +339,12 @@ class DownloadingTests(WindowTestCase):
         self.finish()
         self.assertEqual(self.files(), ["Clip one.mp4", "Clip two.mp4"])
 
+    @staticmethod
+    def whole_size() -> str:
+        """What the longer test video weighs.  Every computer encodes it a little differently."""
+
+        return re.escape(format_size(sum((media_folder() / name).stat().st_size for name in ("long-picture.mp4", "long-sound.m4a"))))
+
     def pause_halfway(self):
         self.site.slice_time = 0.02
         job, = self.save("long")
@@ -348,8 +355,7 @@ class DownloadingTests(WindowTestCase):
     def test_a_paused_card_says_how_far_it_got(self) -> None:
         job, card = self.pause_halfway()
         self.assertEqual(job.state, "paused", "the card has to react at once")
-        for text in (card.status.text(), card.status.text()):
-            self.assertRegex(text, r"Paused \u00b7 \d+% \u00b7 1\.\d MB of 5\.5 MB$")
+        self.assertRegex(card.status.text(), rf"Paused \u00b7 \d+% \u00b7 [\d.]+ MB of {self.whole_size()}$")
         self.assertAlmostEqual(card.bar.percent, job.record.done / job.record.size * 100, delta=1)
         self.finish()
         self.assertRegex(card.status.text(), "Paused")
@@ -386,7 +392,7 @@ class DownloadingTests(WindowTestCase):
         self.site.slice_time = 0.02
         job, = self.save("long")
         self.assertTrue(wait(lambda: job.record.done > 1_000_000))
-        self.assertRegex(self.window.list.cards[job.record.id].status.text(), r"\d+% \u00b7 [\d.]+ MB of 5\.5 MB")
+        self.assertRegex(self.window.list.cards[job.record.id].status.text(), rf"\d+% \u00b7 [\d.]+ MB of {self.whole_size()}")
         self.downloads.cancel(job.record.id)
         self.finish()
         self.assertEqual(self.leftovers(), [])
