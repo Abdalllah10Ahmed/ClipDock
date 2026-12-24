@@ -5,7 +5,7 @@ param(
 )
 
 # Builds dist\ClipDock-Setup.exe: first the program, then the installer.
-# Needs Inno Setup: winget install JRSoftware.InnoSetup
+# Needs Inno Setup 6.7 or newer: winget install JRSoftware.InnoSetup
 #   -Full     includes FFmpeg, for computers without internet
 #   -SkipExe  packages dist\ClipDock as it is
 

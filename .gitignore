@@ -12,6 +12,9 @@ build/
 dist/
 *.spec
 
+# The owner's video about ClipDock
+promo/
+
 # Icon sizes made on the way to assets\app.ico, which is committed
 assets/app-*.png
 
