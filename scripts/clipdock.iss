@@ -77,6 +77,9 @@ Name: "openatsignin"; Description: "Open ClipDock when I sign in to Windows"; Fl
 ; Parts of an older version must not mix with the new one.
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\vendor"
+Type: filesandordirs; Name: "{app}\assets"
+Type: filesandordirs; Name: "{app}\browser"
+Type: files; Name: "{app}\README.md"
 
 [Files]
 Source: "..\dist\{#ProductName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
