@@ -5,7 +5,10 @@ name: Download count
 
 on:
   schedule:
-    - cron: "23 * * * *" # once an hour, but not on the hour, when GitHub is busiest
+    # More often than needed, because GitHub starts some of these late or not at all.
+    - cron: "7,27,47 * * * *"
+  watch: # someone added a star
+    types: [started]
   workflow_dispatch:
 
 permissions:

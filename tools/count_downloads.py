@@ -4,7 +4,7 @@
 
 shields.io can draw this number as well, but it asks GitHub on behalf of thousands of
 projects at once. When GitHub turns it down, the badge says "invalid", and caches keep that
-on the page for up to an hour. So .github/workflows/downloads.yml runs this every hour.
+on the page for up to an hour. So .github/workflows/downloads.yml runs this instead.
 It needs nothing but Python.
 """
 

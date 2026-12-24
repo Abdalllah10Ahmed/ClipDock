@@ -51,7 +51,7 @@ Not checked: the blur of the Glass theme on a real screen, the browser button in
 | `docs` | Pictures for the README, and the list of sites that work |
 | `dev` | How it works, what changed, licences of the parts it uses |
 | `assets` | The icon |
-| `.github/workflows` | What GitHub does by itself: the tests after every push (`ci.yml`), and the count of downloads once an hour (`downloads.yml`) |
+| `.github/workflows` | What GitHub does by itself: the tests after every push (`ci.yml`), and the count of downloads a few times an hour (`downloads.yml`) |
 | `app.py` | Starts the program |
 
 These are on the owner's PC and not in Git: `.venv` (Python packages), `vendor` (FFmpeg and QuickJS), `dist` (the finished program) and `build` (scratch, can be deleted at any time).
