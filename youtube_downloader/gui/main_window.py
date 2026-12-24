@@ -6,8 +6,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import QApplication, QButtonGroup, QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
 
 from ..core import history, settings
@@ -51,6 +51,8 @@ class MainWindow(frame.FramedWindow):
         self.settings_page = SettingsPage(self.preferences, self.upkeep)
         self._leaving = False
         self._narrow = False
+        # The painted ground, and what it was painted for.
+        self._wall: tuple[tuple[Any, ...], QPixmap] | None = None
         self._build()
         self._connect()
         self._restore_place()
@@ -167,7 +169,7 @@ class MainWindow(frame.FramedWindow):
     def apply_theme(self) -> None:
         self.theme = resolve(stored_choice(self.preferences.text(settings.THEME)), glass_available=frame.supports_glass())
         colours = self.theme.colours
-        self.setStyleSheet(stylesheet(colours))
+        self.setStyleSheet(stylesheet(self.theme))
         self.set_surface(colour(colours.base), colour(colours.text), colour(colours.hover), dark=self.theme.dark, backdrop=self.theme.backdrop)
         self.list.set_colours(colours)
         apply_colours(self, colours)
@@ -175,16 +177,38 @@ class MainWindow(frame.FramedWindow):
 
     def paintEvent(self, event: Any) -> None:
         painter = QPainter(self)
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        painter.fillRect(self.rect(), self.theme.background(self.width(), self.height()))
+        if self.theme.plain:
+            self._paint_ground(painter)
+        else:
+            # Lights and grain take a moment, so they are drawn once for each size.
+            ratio = self.devicePixelRatioF()
+            look = (self.theme.id, self.width(), self.height(), self.side.width(), ratio)
+            if self._wall is None or self._wall[0] != look:
+                wall = QPixmap(QSize(round(self.width() * ratio), round(self.height() * ratio)))
+                wall.setDevicePixelRatio(ratio)
+                brush = QPainter(wall)
+                self._paint_ground(brush)
+                brush.end()
+                self._wall = look, wall
+            painter.drawPixmap(0, 0, self._wall[1])
+        self.paint_buttons(painter)
+
+    def _paint_ground(self, painter: QPainter) -> None:
+        """The sidebar's ground, and the page as a sheet on top of it."""
+
+        theme, area = self.theme, QRectF(0, 0, self.width(), self.height())
+        # Glass has to replace what was there, not be laid over it.
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source if theme.plain else QPainter.CompositionMode.CompositionMode_SourceOver)
+        theme.paint(painter, area)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        edge = theme.line_width
         sheet = QPainterPath()
-        sheet.addRoundedRect(QRectF(self.side.width() + 0.5, self.title_inset + 0.5, self.width() + 20, self.height() + 20), 12, 12)
-        painter.fillPath(sheet, colour(self.theme.colours.panel))
-        painter.setPen(QPen(colour(self.theme.colours.line), 1))
+        sheet.addRoundedRect(QRectF(self.side.width() + edge / 2, self.title_inset + edge / 2, self.width() + 20, self.height() + 20), 12, 12)
+        painter.fillPath(sheet, colour(theme.colours.panel))
+        painter.setPen(QPen(colour(theme.colours.line), edge))
         painter.drawPath(sheet)
-        self.paint_buttons(painter)
+        theme.paint_grain(painter, area)
 
     def go(self, page: str) -> None:
         # Hiding the field it is in would pass the focus to some button.
@@ -319,7 +343,7 @@ class MainWindow(frame.FramedWindow):
                 again()
             else:
                 self.go("settings")
-                self._say("sign-in", "This site needs you to be signed in. Choose how below, then try again.", "", None)
+                self._say("sign-in", "This one only opens when you are logged in. Choose below where to take your login from, then try again.", "", None)
         elif action == ACTION_UPDATE_ENGINE:
             self._say("engine", "Looking for a newer download engine", "", None)
             self.upkeep.check_engine(then=lambda problem: self._say("engine", problem, "", None) if problem else again())

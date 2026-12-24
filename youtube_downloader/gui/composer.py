@@ -8,7 +8,7 @@ from typing import Any
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QImage
-from PySide6.QtWidgets import QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from ..core import settings
 from ..core.engine import Engine
@@ -25,14 +25,14 @@ from .sizes import SizeReader
 from .style import L, M, S
 from .tasks import Task
 from .themes import Colours
-from .widgets import Button, ElidedButton, ElidedLabel, IconButton, ModeButton, Picker, ProgressLine, Switch, Themed, Thumbnail, TickDelegate, label, set_role
+from .widgets import Button, ElidedButton, ElidedLabel, IconButton, ModeButton, Picker, ProgressLine, RowList, Switch, Themed, Thumbnail, label, set_role
 
 MODES = (
     (DownloadMode.VIDEO, "video", "Video"), (DownloadMode.AUDIO, "audio", "Audio"), (DownloadMode.PHOTOS, "photos", "Photos"), (DownloadMode.THUMBNAIL, "thumbnail", "Thumbnail"),
     (DownloadMode.SUBTITLES, "subtitles", "Subtitles"), (DownloadMode.PLAYLIST, "playlist", "Playlist"), (DownloadMode.QUEUE, "queue", "Batch"),
 )
 SINGLE_MODES = {DownloadMode.VIDEO, DownloadMode.AUDIO, DownloadMode.PHOTOS, DownloadMode.THUMBNAIL, DownloadMode.SUBTITLES}
-_FIX_LABELS = {ACTION_RETRY: "Try again", ACTION_SIGN_IN: "Sign in", ACTION_UPDATE_ENGINE: "Update and try again"}
+_FIX_LABELS = {ACTION_RETRY: "Try again", ACTION_SIGN_IN: "Use my login", ACTION_UPDATE_ENGINE: "Update and try again"}
 _HINTS = {
     DownloadMode.PLAYLIST: "Paste a link to a playlist, channel or album.",
     DownloadMode.QUEUE: "Paste several links, one per line. Each becomes its own download.",
@@ -164,15 +164,10 @@ class Composer(QWidget, Themed):
         outer.addWidget(self._top)
 
         # A playlist's videos.
-        self.videos = QTreeWidget()
+        self.videos = RowList(3)
         self.videos.setAccessibleName("Videos in this playlist")
-        self.videos.setHeaderHidden(True)
-        self.videos.setColumnCount(3)
-        self.videos.setRootIsDecorated(False)
-        self.videos.setUniformRowHeights(True)
         self.videos.setMinimumHeight(210)
         self.videos.setMaximumHeight(280)
-        self.videos.setItemDelegateForColumn(0, TickDelegate(self.videos))
         self.videos.itemChanged.connect(lambda *_: self._count_videos())
         self.grid = PhotoGrid()
         self.grid.ticks_changed.connect(lambda: self._fill_quality(self.quality.value))

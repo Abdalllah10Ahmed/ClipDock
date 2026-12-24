@@ -95,7 +95,7 @@ CAUSES: tuple[Cause, ...] = (
     Cause(
         "age_restricted",
         ("age-restricted", "age restricted", "confirm your age", "inappropriate for some users"),
-        "This is age-restricted. The site only shows it to signed-in adults.",
+        "This is for adults (18+). The site only shows it to people who are logged in.",
         ACTION_SIGN_IN,
     ),
     Cause(
@@ -106,7 +106,7 @@ CAUSES: tuple[Cause, ...] = (
     Cause(
         "verification_required",
         ("confirm you are not a bot", "confirm you're not a bot", "confirm you\u2019re not a bot", "anti-bot challenge", "attention required! | cloudflare", "captcha"),
-        "The site wants to check that you are not a bot. Signing in, or waiting a while, can help.",
+        "The site wants to check that you are not a robot. Waiting a while, or using your login, can help.",
         ACTION_SIGN_IN,
         DownloadFailure,
     ),
@@ -118,7 +118,7 @@ CAUSES: tuple[Cause, ...] = (
             "authentication is required", "account cookies", "use --cookies", "cookies are needed", "cookies (not necessarily logged in)", "cookies from browser",
             "registered users", "you need to log in", "empty media response",
         ),
-        "The site only shows this to people who are signed in.",
+        "The site only shows this to people who are logged in.",
         ACTION_SIGN_IN,
     ),
     Cause(

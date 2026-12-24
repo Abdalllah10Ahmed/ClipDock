@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from ..core import history
 from ..core.errors import ACTION_INSTALL_FFMPEG, ACTION_RETRY, ACTION_SIGN_IN, ACTION_UPDATE_ENGINE
@@ -16,14 +16,14 @@ from . import pictures
 from .downloads import Downloads, Job
 from .style import L, M, S, XS
 from .themes import Colours
-from .widgets import Button, ElidedLabel, IconButton, ProgressLine, Themed, Thumbnail, apply_colours, label, set_role
+from .widgets import Button, ElidedLabel, IconButton, Menu, ProgressLine, RowList, Themed, Thumbnail, apply_colours, label, set_role
 
 PAGE = 40
 # Downloads that save several files, one after another.
 _SEVERAL = {"playlist", "photos"}
 MODE_ICONS = {"video": "video", "audio": "audio", "photos": "photos", "thumbnail": "thumbnail", "subtitles": "subtitles", "playlist": "playlist"}
 _FIXES = {
-    ACTION_RETRY: "Try again", ACTION_SIGN_IN: "Sign in", ACTION_UPDATE_ENGINE: "Update and try again", ACTION_INSTALL_FFMPEG: "Install FFmpeg",
+    ACTION_RETRY: "Try again", ACTION_SIGN_IN: "Use my login", ACTION_UPDATE_ENGINE: "Update and try again", ACTION_INSTALL_FFMPEG: "Install FFmpeg",
 }
 
 FILTERS: dict[str, tuple[str, frozenset[str]]] = {
@@ -130,11 +130,7 @@ class JobCard(QFrame, Themed):
             buttons.addWidget(button)
         row.addLayout(buttons)
 
-        self.items = QTreeWidget()
-        self.items.setHeaderHidden(True)
-        self.items.setColumnCount(2)
-        self.items.setRootIsDecorated(False)
-        self.items.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
+        self.items = RowList(2)
         self.items.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.items.setMaximumHeight(220)
         self.items.hide()
@@ -196,7 +192,7 @@ class JobCard(QFrame, Themed):
 
     def _menu(self, position: QPoint) -> None:
         record, state = self.job.record, self.job.state
-        menu = QMenu(self)
+        menu = Menu(self, self._colours)
         if record.files:
             menu.addAction("Open file", lambda: self._ask("open"))
             menu.addAction("Show in folder", lambda: self._ask("folder"))

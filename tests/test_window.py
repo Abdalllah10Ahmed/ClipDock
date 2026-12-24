@@ -3,8 +3,9 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
-from PySide6.QtCore import QEvent, QMimeData, Qt, QUrl
+from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QKeyEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QComboBox, QLineEdit
 
 from tests.gui_support import WindowTestCase, wait
@@ -554,17 +555,57 @@ class UpkeepTests(WindowTestCase):
     def test_a_site_that_needs_an_account_leads_to_the_setting(self) -> None:
         self.window._repair("sign_in", lambda: self.fail("nothing is set up yet"))
         self.assertEqual(self.window.pages.currentIndex(), 1)
-        self.assertIn("signed in", self.window.notice.text.text())
+        self.assertIn("logged in", self.window.notice.text.text())
 
 
 class LookTests(WindowTestCase):
     def test_every_theme_can_be_chosen_and_is_remembered(self) -> None:
+        tiles = self.window.settings_page.theme.tiles
         for choice, _ in themes.CHOICES:
             with self.subTest(choice):
-                self.window._on_theme(choice)
+                tiles[choice].click()
                 self.assertFalse(self.window.grab().isNull())
+                self.assertEqual(self.window.preferences.text(settings.THEME), choice)
         self.open()
-        self.assertEqual(self.window.theme.id, "dusk")
+        self.assertEqual((self.window.theme.id, self.window.settings_page.theme.value), (themes.CHOICES[-1][0],) * 2)
+
+    def test_a_click_leaves_no_ring_behind(self) -> None:
+        """Rings are for the keyboard; the mouse shows where it is by itself."""
+
+        self.paste(link("one"))
+        self.composer.more.click()
+        controls = [control for kind in (QAbstractButton, QComboBox) for control in self.window.findChildren(kind) if control.isVisible() and control.isEnabled()]
+        self.assertGreater(len(controls), 12)
+        for control in controls:
+            with self.subTest(control.accessibleName() or getattr(control, "text", str)()):
+                self.assertFalse(control.focusPolicy() & Qt.FocusPolicy.ClickFocus)
+
+    def test_what_is_under_the_mouse_fades_in_and_out(self) -> None:
+        button = self.composer.paste
+        button._light(True)
+        self.assertTrue(wait(lambda: button._lit == 1.0, 2))
+        self.assertFalse(button.grab().isNull())
+        button._light(False)
+        self.assertTrue(wait(lambda: button._lit == 0.0, 2))
+        button._light(True)
+        wait(lambda: button._lit > 0.3, 2)
+        button.hide()
+        self.assertEqual(button._lit, 0.0, "a button that is taken away must not stay lit")
+
+    def test_a_row_is_ticked_wherever_it_is_clicked(self) -> None:
+        self.paste(link("list"))
+        rows = self.composer.videos
+        first, closed = rows.topLevelItem(0), rows.topLevelItem(3)
+        for column in range(3):
+            QTest.mouseClick(rows.viewport(), Qt.MouseButton.LeftButton, pos=rows.visualItemRect(first).topLeft() + QPoint(4 + rows.columnViewportPosition(column), 8))
+        self.assertIs(first.checkState(0), Qt.CheckState.Unchecked, "three clicks are one")
+        rows.itemClicked.emit(closed, 0)
+        self.assertFalse(closed.flags() & Qt.ItemFlag.ItemIsUserCheckable)
+        rows.setCurrentItem(first)
+        QTest.keyClick(rows, Qt.Key.Key_Space)
+        self.assertIs(first.checkState(0), Qt.CheckState.Checked)
+        QTest.mouseMove(rows.viewport(), rows.visualItemRect(first).center())
+        self.assertFalse(rows.grab().isNull())
 
     def test_themes_from_older_versions_still_open(self) -> None:
         for old, new in (("dracula", "dark"), ("solarized_light", "light"), ("", "system"), ("glass", "glass")):

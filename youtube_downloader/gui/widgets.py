@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from PySide6.QtCore import QEasingCurve, QObject, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Property, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPalette
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QVariantAnimation, Property, Signal
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionViewItem, QStylePainter, QToolButton,
-    QWidget,
+    QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionViewItem, QStylePainter,
+    QToolButton, QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
-from . import icons
+from . import frame, icons
 from .themes import Colours, colour
 
 
@@ -46,7 +46,57 @@ def line() -> QFrame:
     return result
 
 
-class Button(QPushButton, Themed):
+class SoftHover:
+    """A trace of light under the mouse that fades in, and out again."""
+
+    _lit = 0.0
+    _fade: QVariantAnimation | None = None
+    _light_ink = ""
+    _light_radius = 8
+
+    def _light(self, on: bool) -> None:
+        if self._fade is None:
+            self._fade = QVariantAnimation(self)  # type: ignore[arg-type]
+            self._fade.setDuration(140)
+            self._fade.valueChanged.connect(self._set_light)
+        self._fade.stop()
+        self._fade.setStartValue(self._lit)
+        self._fade.setEndValue(1.0 if on else 0.0)
+        self._fade.start()
+
+    def _set_light(self, value: float) -> None:
+        self._lit = value
+        self.update()  # type: ignore[attr-defined]
+
+    def enterEvent(self, event: Any) -> None:
+        super().enterEvent(event)  # type: ignore[misc]
+        self._light(True)
+
+    def leaveEvent(self, event: Any) -> None:
+        super().leaveEvent(event)  # type: ignore[misc]
+        self._light(False)
+
+    def hideEvent(self, event: Any) -> None:
+        # Something that is taken away does not hear that the mouse has left.
+        super().hideEvent(event)  # type: ignore[misc]
+        if self._fade is not None:
+            self._fade.stop()
+        self._lit = 0.0
+
+    def paint_light(self, *, pressed: bool = False) -> None:
+        if not self._light_ink or not self.isEnabled() or not (self._lit or pressed):  # type: ignore[attr-defined]
+            return
+        painter = QPainter(self)  # type: ignore[call-overload]
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        ink = colour(self._light_ink)
+        ink.setAlphaF(ink.alphaF() * (1.8 if pressed else self._lit))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(ink)
+        radius = min(self._light_radius, self.height() / 2)  # type: ignore[attr-defined]
+        painter.drawRoundedRect(QRectF(self.rect()), radius, radius)  # type: ignore[attr-defined]
+
+
+class Button(SoftHover, QPushButton, Themed):
     def __init__(self, text: str, role: str = "", icon: str = "", action: Callable[[], object] | None = None) -> None:
         super().__init__()
         self._icon = icon
@@ -63,7 +113,12 @@ class Button(QPushButton, Themed):
         # Qt puts the icon right against the words.
         super().setText(f" {text}" if self._icon and text else text)
 
+    def paintEvent(self, event: Any) -> None:
+        super().paintEvent(event)
+        self.paint_light(pressed=self.isDown())
+
     def apply_colours(self, colours: Colours) -> None:
+        self._light_ink, self._light_radius = colours.hover, colours.radius
         if self._icon:
             primary = self.property("role") == "primary"
             self.setIcon(icons.icon(self._icon, colours.on_accent if primary else colours.muted, colours.muted, checked=colours.accent if self.isCheckable() else None))
@@ -93,9 +148,10 @@ class ElidedButton(Button):
             room = self.fontMetrics().horizontalAdvance(self.text()) - missing
             option.text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideMiddle, room)
         QStylePainter(self).drawControl(QStyle.ControlElement.CE_PushButton, option)
+        self.paint_light(pressed=self.isDown())
 
 
-class IconButton(QToolButton, Themed):
+class IconButton(SoftHover, QToolButton, Themed):
     """A picture-only button.  Its name is the tooltip and is read aloud."""
 
     def __init__(self, icon: str, name: str, action: Callable[[], object] | None = None) -> None:
@@ -116,13 +172,18 @@ class IconButton(QToolButton, Themed):
             if self._colours is not None:
                 self.apply_colours(self._colours)
 
+    def paintEvent(self, event: Any) -> None:
+        super().paintEvent(event)
+        self.paint_light(pressed=self.isDown())
+
     def apply_colours(self, colours: Colours) -> None:
         self._colours = colours
+        self._light_ink, self._light_radius = colours.hover, min(colours.radius, 16)
         self.setIcon(icons.icon(self._icon, colours.muted, colours.faint))
         self.setIconSize(QSize(18, 18))
 
 
-class ModeButton(QToolButton, Themed):
+class ModeButton(SoftHover, QToolButton, Themed):
     def __init__(self, icon: str, text: str) -> None:
         super().__init__()
         self._icon, self._name = icon, text
@@ -132,7 +193,12 @@ class ModeButton(QToolButton, Themed):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
 
+    def paintEvent(self, event: Any) -> None:
+        super().paintEvent(event)
+        self.paint_light(pressed=self.isDown())
+
     def apply_colours(self, colours: Colours) -> None:
+        self._light_ink, self._light_radius = colours.hover, colours.radius
         self.setIcon(icons.icon(self._icon, colours.muted, colours.faint, checked=colours.accent))
         self.setIconSize(QSize(17, 17))
 
@@ -143,7 +209,38 @@ class ModeButton(QToolButton, Themed):
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly if compact else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
 
 
-class Picker(QComboBox, Themed):
+class _Option(QStyledItemDelegate):
+    """One line of an open list: words, and a tick at the one that is chosen."""
+
+    def __init__(self, picker: "Picker") -> None:
+        super().__init__(picker)
+        self._picker = picker
+
+    def sizeHint(self, option: Any, index: Any) -> QSize:
+        return QSize(option.fontMetrics.horizontalAdvance(str(index.data() or "")) + 44, 34)
+
+    def paint(self, painter: QPainter, option: Any, index: Any) -> None:
+        colours = self._picker.colours
+        if colours is None:
+            return
+        line = QRectF(option.rect).adjusted(0, 1, 0, -1)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if option.state & (QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(colour(colours.hover))
+            painter.drawRoundedRect(line, 6, 6)
+        chosen = index.row() == self._picker.currentIndex()
+        painter.setPen(colour(colours.text))
+        painter.setFont(self._picker.font())
+        words = option.fontMetrics.elidedText(str(index.data() or ""), Qt.TextElideMode.ElideRight, int(line.width()) - 40)
+        painter.drawText(line.adjusted(10, 0, -30, 0), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), words)
+        if chosen:
+            painter.drawPixmap(int(line.right()) - 25, int(line.center().y()) - 8, icons.pixmap("check", colours.text, 16, self._picker.devicePixelRatioF()))
+        painter.restore()
+
+
+class Picker(SoftHover, QComboBox, Themed):
     """A list that ignores the mouse wheel, so scrolling never changes it."""
 
     def __init__(self, name: str) -> None:
@@ -151,9 +248,13 @@ class Picker(QComboBox, Themed):
         self.setAccessibleName(name)
         self.setToolTip(name)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        # Reached with the Tab key.  A click opens it and leaves nothing behind.
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.setMaxVisibleItems(12)
+        self.setItemDelegate(_Option(self))
         self.view().window().setWindowFlag(Qt.WindowType.NoDropShadowWindowHint, False)
-        self._colour = "#808080"
+        self.colours: Colours | None = None
         # Kept here because Qt would turn enums and tuples into plain text.
         self._values: list[Any] = []
 
@@ -177,14 +278,35 @@ class Picker(QComboBox, Themed):
     def wheelEvent(self, event: Any) -> None:
         event.ignore()
 
+    def showPopup(self) -> None:
+        super().showPopup()
+        if self.colours is not None:
+            frame.dress_popup(self.view().window(), self.colours)
+
     def apply_colours(self, colours: Colours) -> None:
-        self._colour = colours.muted
+        self.colours = colours
+        self._light_ink, self._light_radius = colours.hover, colours.radius
         self.update()
 
     def paintEvent(self, event: Any) -> None:
         super().paintEvent(event)
-        painter = QPainter(self)
-        painter.drawPixmap(self.width() - 26, (self.height() - 16) // 2, icons.pixmap("down", self._colour, 16, self.devicePixelRatioF()))
+        self.paint_light()
+        if self.colours is not None:
+            painter = QPainter(self)
+            painter.drawPixmap(self.width() - 26, (self.height() - 16) // 2, icons.pixmap("down", self.colours.muted, 16, self.devicePixelRatioF()))
+
+
+class Menu(QMenu):
+    """A menu with the corners Windows gives its own."""
+
+    def __init__(self, parent: QWidget, colours: Colours | None) -> None:
+        super().__init__(parent)
+        self._colours = colours
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        if self._colours is not None:
+            frame.dress_popup(self, self._colours)
 
 
 class Switch(QCheckBox, Themed):
@@ -197,6 +319,7 @@ class Switch(QCheckBox, Themed):
         self.setChecked(checked)
         self.setAccessibleName(name)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setFixedSize(38, 22)
         self._slide = QPropertyAnimation(self, b"position", self)
         self._slide.setDuration(120)
@@ -244,7 +367,8 @@ class Switch(QCheckBox, Themed):
             painter.drawRoundedRect(track, track.height() / 2, track.height() / 2)
             painter.setPen(Qt.PenStyle.NoPen)
         size = track.height() - 6
-        painter.setBrush(QColor("#ffffff"))
+        # White on white would be no knob at all.
+        painter.setBrush(colour(self._colours.on_accent) if self.isChecked() else QColor("#ffffff"))
         painter.drawEllipse(QRectF(track.x() + 3 + self._position * (track.width() - size - 6), track.y() + 3, size, size))
 
 
@@ -393,22 +517,88 @@ class ProgressLine(QWidget, Themed):
         shape.addRoundedRect(QRectF(self.rect()), 2, 2)
         painter.setClipPath(shape)
         painter.fillRect(self.rect(), colour(self._colours.hover))
-        fill = colour(self._colours.muted if self._quiet else self._colours.accent)
+        fill: Any = colour(self._colours.muted if self._quiet else self._colours.accent)
+        if self._colours.accent_to and not self._quiet:
+            fill = QLinearGradient(0, 0, self.width(), 0)
+            fill.setColorAt(0, colour(self._colours.accent))
+            fill.setColorAt(1, colour(self._colours.accent_to))
         if self._percent is None:
             painter.fillRect(QRectF((self._offset - 0.3) * self.width(), 0, 0.3 * self.width(), self.height()), fill)
         else:
             painter.fillRect(QRectF(0, 0, self.width() * self._percent / 100, self.height()), fill)
 
 
-class TickDelegate(QStyledItemDelegate, Themed):
-    """Tick boxes in the theme's own colours."""
+class RowList(QTreeWidget, Themed):
+    """Rows that light up as a whole under the mouse, and tick wherever they are clicked."""
 
-    def __init__(self, parent: QWidget) -> None:
-        super().__init__(parent)
-        self._colours: Colours | None = None
+    def __init__(self, columns: int) -> None:
+        super().__init__()
+        self.colours: Colours | None = None
+        self._under_mouse = -1
+        self.setColumnCount(columns)
+        self.setHeaderHidden(True)
+        self.setRootIsDecorated(False)
+        self.setUniformRowHeights(True)
+        self.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setMouseTracking(True)
+        self.setItemDelegateForColumn(0, _Tick(self))
+        self.itemClicked.connect(self._turn_tick)
+
+    @staticmethod
+    def _turn_tick(item: QTreeWidgetItem, _column: int = 0) -> None:
+        if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+            item.setCheckState(0, Qt.CheckState.Unchecked if item.checkState(0) is Qt.CheckState.Checked else Qt.CheckState.Checked)
+
+    def _light(self, row: int) -> None:
+        if row != self._under_mouse:
+            self._under_mouse = row
+            self.viewport().update()
+
+    def mouseMoveEvent(self, event: Any) -> None:
+        super().mouseMoveEvent(event)
+        item = self.itemAt(event.position().toPoint())
+        self._light(self.indexOfTopLevelItem(item) if item is not None else -1)
+
+    def leaveEvent(self, event: Any) -> None:
+        super().leaveEvent(event)
+        self._light(-1)
+
+    def keyPressEvent(self, event: Any) -> None:
+        if event.key() == Qt.Key.Key_Space and self.currentItem() is not None:
+            self._turn_tick(self.currentItem())
+        else:
+            super().keyPressEvent(event)
+
+    def drawRow(self, painter: QPainter, option: Any, index: Any) -> None:
+        focused = self.hasFocus() and index.row() == self.currentIndex().row()
+        if self.colours is not None and (index.row() == self._under_mouse and index.flags() & Qt.ItemFlag.ItemIsEnabled or focused):
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(colour(self.colours.text), 1) if focused else Qt.PenStyle.NoPen)
+            painter.setBrush(colour(self.colours.hover))
+            painter.drawRoundedRect(QRectF(option.rect).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
+            painter.restore()
+        super().drawRow(painter, option, index)
 
     def apply_colours(self, colours: Colours) -> None:
-        self._colours = colours
+        self.colours = colours
+        self.viewport().update()
+
+
+class _Tick(QStyledItemDelegate):
+    """Tick boxes in the theme's own colours."""
+
+    def __init__(self, rows: RowList) -> None:
+        super().__init__(rows)
+        self._rows = rows
+
+    def editorEvent(self, event: QEvent, model: Any, option: Any, index: Any) -> bool:
+        return False  # the whole row does it
+
+    @property
+    def _colours(self) -> Colours | None:
+        return self._rows.colours
 
     def paint(self, painter: QPainter, option: Any, index: Any) -> None:
         super().paint(painter, option, index)

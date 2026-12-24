@@ -27,7 +27,7 @@ _WM_NCLBUTTONDOWN, _WM_NCLBUTTONUP, _WM_NCLBUTTONDBLCLK = 0x00A1, 0x00A2, 0x00A3
 _HTCLIENT, _HTCAPTION, _HTTOP, _HTTOPLEFT, _HTTOPRIGHT = 1, 2, 12, 13, 14
 _HTMINBUTTON, _HTMAXBUTTON, _HTCLOSE = 8, 9, 20
 _BUTTONS = (_HTMINBUTTON, _HTMAXBUTTON, _HTCLOSE)
-_DARK_MODE, _BACKDROP = 20, 38
+_DARK_MODE, _CORNERS, _BORDER_COLOUR, _BACKDROP = 20, 33, 34, 38
 _FRAME_CHANGED = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020
 _TOPMOST, _NOT_TOPMOST = -1, -2
 _ONLY_ORDER = 0x0001 | 0x0002 | 0x0010 | 0x0040
@@ -47,6 +47,29 @@ def _api() -> Any:
     dwm.DwmSetWindowAttribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
     dwm.DwmExtendFrameIntoClientArea.argtypes = (wintypes.HWND, ctypes.c_void_p)
     return user32, dwm
+
+
+def rounds_popups() -> bool:
+    """Windows 11 gives any window round corners on request."""
+
+    return sys.platform == "win32" and sys.getwindowsversion().build >= 22000 and QGuiApplication.platformName() == "windows"
+
+
+def dress_popup(popup: QWidget, colours: Any) -> None:
+    """Round corners and one thin line around a menu or an open list."""
+
+    if not rounds_popups():
+        return
+    from .themes import colour
+
+    # The line is often see-through, and Windows only knows solid ones.
+    line, below = colour(colours.line), colour(colours.popup)
+    share = line.alphaF()
+    red, green, blue = (round(255 * (top * share + under * (1 - share))) for top, under in zip((line.redF(), line.greenF(), line.blueF()), (below.redF(), below.greenF(), below.blueF())))
+    window = wintypes.HWND(int(popup.winId()))
+    for number, value in ((_CORNERS, 2), (_BORDER_COLOUR, red | green << 8 | blue << 16)):
+        data = ctypes.c_int(value)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(window, wintypes.DWORD(number), ctypes.byref(data), 4)
 
 
 class FramedWindow(QWidget):

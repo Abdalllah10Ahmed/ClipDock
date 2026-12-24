@@ -16,8 +16,10 @@ from ..core.logging_setup import default_log_directory
 from ..core.settings import Preferences
 from ..core.updates import RELEASES_URL, REPOSITORY
 from .downloads import MOST_AT_ONCE
+from .frame import supports_glass
 from .style import L, M, S, XL
-from .themes import CHOICES, stored_choice
+from .theme_picker import ThemePicker
+from .themes import stored_choice
 from .upkeep import Upkeep
 from .widgets import Button, Picker, Switch, label, line
 
@@ -45,16 +47,15 @@ class SettingsPage(QWidget):
             ("Downloads at once", label("More is not always faster; some sites slow you down.", "muted", wrap=True), self.at_once),
         ))
 
-        self.theme = Picker("Theme")
-        self.theme.fill([(text, choice) for choice, text in CHOICES], stored_choice(preferences.text(settings.THEME)))
-        self.theme.currentIndexChanged.connect(lambda _index: self.theme_chosen.emit(self.theme.value))
-        self._section(layout, "Look", (("Theme", label("Glass needs Windows 11.", "muted", wrap=True), self.theme),))
+        self.theme = ThemePicker(stored_choice(preferences.text(settings.THEME)))
+        self.theme.chosen.connect(self.theme_chosen)
+        self._card(layout, "Theme", self.theme, *([] if supports_glass() else [label("Glass needs Windows 11. Here it looks like Light or Dark.", "muted", wrap=True)]))
 
-        self.sign_in = Picker("Sign in with")
+        self.sign_in = Picker("Your login")
         self.sign_in_text = label("", "muted", wrap=True)
         self.sign_in.currentIndexChanged.connect(lambda _index: self._on_sign_in())
         self._fill_sign_in()
-        self._section(layout, "Sites that ask you to sign in", (("Sign in with", self.sign_in_text, self.sign_in),))
+        self._section(layout, "Videos that need an account", (("Your login", self.sign_in_text, self.sign_in),))
 
         self.button_text = label("", "muted", wrap=True)
         self.button_set_up = Button("Set up", action=self._set_up_button)
@@ -86,6 +87,19 @@ class SettingsPage(QWidget):
         layout.addStretch(1)
         upkeep.changed.connect(self.refresh)
         self.refresh()
+
+    @staticmethod
+    def _card(layout: QVBoxLayout, title: str, *parts: QWidget) -> None:
+        layout.addSpacing(M)
+        layout.addWidget(label(title, "heading"))
+        card = QFrame()
+        card.setProperty("role", "card")
+        column = QVBoxLayout(card)
+        column.setContentsMargins(L, L, L, M)
+        column.setSpacing(S)
+        for part in parts:
+            column.addWidget(part)
+        layout.addWidget(card)
 
     def _section(self, layout: QVBoxLayout, title: str, rows: tuple[tuple, ...]) -> None:
         layout.addSpacing(M)
@@ -140,14 +154,14 @@ class SettingsPage(QWidget):
 
     def _fill_sign_in(self) -> None:
         file, browser = self._preferences.text(settings.SIGN_IN_FILE), self._preferences.text(settings.SIGN_IN_BROWSER)
-        entries = [("Nothing", ""), ("Firefox", "firefox"), (Path(file).name if file else "A cookies file\u2026", "file")]
+        entries = [("Not used", ""), ("From Firefox", "firefox"), (f"From {Path(file).name}" if file else "From a cookies file\u2026", "file")]
         self.sign_in.fill(entries, "file" if file else browser)
         explained = {
-            "": "ClipDock never signs in. Private and age-restricted videos will not work.",
-            "firefox": "Uses your Firefox sign-in, only after a site has asked for one. YouTube may limit accounts used this way.",
-            "file": f"Uses {file}, only after a site has asked for a sign-in. Keep this file private.",
+            "": "Some videos only open when you are logged in, such as private or 18+ ones. Most do not need this. If you use Firefox, ClipDock can borrow your login from there. Chrome and Edge do not allow it.",
+            "firefox": "ClipDock uses the login you have in Firefox, and only when a site asks for one. YouTube may limit accounts that are used this way.",
+            "file": f"ClipDock uses the login saved in {file}, and only when a site asks for one. Keep this file to yourself.",
         }
-        self.sign_in_text.setText(explained["file" if file else browser if browser in explained else ""] + " Chrome and Edge do not allow this on Windows.")
+        self.sign_in_text.setText(explained["file" if file else browser if browser in explained else ""])
 
     def _on_sign_in(self) -> None:
         choice, file = self.sign_in.value, ""
