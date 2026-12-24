@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from .. import __version__
 from ..core import browser_button, settings, ytdlp
@@ -15,13 +16,14 @@ from ..core.dependencies import installed_ffmpeg
 from ..core.logging_setup import default_log_directory
 from ..core.settings import Preferences
 from ..core.updates import RELEASES_URL, REPOSITORY
+from .cards import card, section
 from .downloads import MOST_AT_ONCE
 from .frame import supports_glass
-from .style import L, M, S, XL
+from .style import S
 from .theme_picker import ThemePicker
 from .themes import stored_choice
-from .upkeep import Upkeep
-from .widgets import Button, Picker, Switch, label, line
+from .upkeep import COMING, PAUSED, Upkeep
+from .widgets import Button, Picker, Switch, label
 
 
 class SettingsPage(QWidget):
@@ -42,24 +44,18 @@ class SettingsPage(QWidget):
         self.at_once = Picker("Downloads at once")
         self.at_once.fill([(str(count), count) for count in range(1, MOST_AT_ONCE + 1)], preferences.number(settings.PARALLEL, 3, 1, MOST_AT_ONCE))
         self.at_once.currentIndexChanged.connect(lambda _index: self._on_at_once())
-        self._section(layout, "Saving", (
+        section(layout, "Saving", (
             ("Folder", self.folder_text, Button("Change", action=self.change_folder.emit)),
             ("Downloads at once", label("More is not always faster; some sites slow you down.", "muted", wrap=True), self.at_once),
         ))
 
         self.theme = ThemePicker(stored_choice(preferences.text(settings.THEME)))
         self.theme.chosen.connect(self.theme_chosen)
-        self._card(layout, "Theme", self.theme, *([] if supports_glass() else [label("Glass needs Windows 11. Here it looks like Light or Dark.", "muted", wrap=True)]))
-
-        self.sign_in = Picker("Your login")
-        self.sign_in_text = label("", "muted", wrap=True)
-        self.sign_in.currentIndexChanged.connect(lambda _index: self._on_sign_in())
-        self._fill_sign_in()
-        self._section(layout, "Videos that need an account", (("Your login", self.sign_in_text, self.sign_in),))
+        card(layout, "Theme", self.theme, *([] if supports_glass() else [label("Glass needs Windows 11. Here it looks like Light or Dark.", "muted", wrap=True)]))
 
         self.button_text = label("", "muted", wrap=True)
-        self.button_set_up = Button("Set up", action=self._set_up_button)
-        self._section(layout, "Browser button", (("Send pages to ClipDock", self.button_text, self.button_set_up),))
+        self.button_set_up = Button("Set up", action=self.set_up_button)
+        section(layout, "Browser button", (("Send pages to ClipDock", self.button_text, self.button_set_up),))
 
         self.app_text, self.engine_text, self.ffmpeg_text = (label("", "muted", wrap=True) for _ in range(3))
         self.engine_back = Button("Use built-in", "quiet", action=upkeep.restore_engine)
@@ -68,7 +64,7 @@ class SettingsPage(QWidget):
         self.auto_app.toggled.connect(lambda on: preferences.put(settings.CHECK_APP_UPDATES, on))
         self.auto_engine = Switch("Update the download engine by itself", preferences.flag(settings.AUTO_UPDATE_ENGINE, False))
         self.auto_engine.toggled.connect(lambda on: preferences.put(settings.AUTO_UPDATE_ENGINE, on))
-        self._section(layout, "Updates", (
+        section(layout, "Updates", (
             ("ClipDock", self.app_text, Button("Check", action=upkeep.check_app)),
             ("Download engine", self.engine_text, self.engine_back, Button("Update", action=upkeep.check_engine)),
             ("FFmpeg", self.ffmpeg_text, self.ffmpeg_button),
@@ -86,45 +82,8 @@ class SettingsPage(QWidget):
         layout.addWidget(label("MIT licensed. Only save what you have the right to save.", "muted", wrap=True))
         layout.addStretch(1)
         upkeep.changed.connect(self.refresh)
+        upkeep.ffmpeg.connect(self._show_ffmpeg)
         self.refresh()
-
-    @staticmethod
-    def _card(layout: QVBoxLayout, title: str, *parts: QWidget) -> None:
-        layout.addSpacing(M)
-        layout.addWidget(label(title, "heading"))
-        card = QFrame()
-        card.setProperty("role", "card")
-        column = QVBoxLayout(card)
-        column.setContentsMargins(L, L, L, M)
-        column.setSpacing(S)
-        for part in parts:
-            column.addWidget(part)
-        layout.addWidget(card)
-
-    def _section(self, layout: QVBoxLayout, title: str, rows: tuple[tuple, ...]) -> None:
-        layout.addSpacing(M)
-        layout.addWidget(label(title, "heading"))
-        card = QFrame()
-        card.setProperty("role", "card")
-        column = QVBoxLayout(card)
-        column.setContentsMargins(L, S, L, S)
-        column.setSpacing(0)
-        for position, (name, text, *controls) in enumerate(rows):
-            if position:
-                column.addWidget(line())
-            row = QHBoxLayout()
-            row.setContentsMargins(0, M, 0, M)
-            row.setSpacing(S)
-            words = QVBoxLayout()
-            words.setSpacing(2)
-            words.addWidget(label(name, "strong"))
-            words.addWidget(text)
-            row.addLayout(words, 1)
-            row.addSpacing(XL)
-            for control in controls:
-                row.addWidget(control)
-            column.addLayout(row)
-        layout.addWidget(card)
 
     # ----------------------------------------------------------------- facts
 
@@ -138,10 +97,11 @@ class SettingsPage(QWidget):
         status = f". {self._upkeep.engine_status}" if self._upkeep.engine_status else ""
         self.engine_text.setText(f"yt-dlp {version}{status}")
         self.engine_back.setVisible(ytdlp.version_key(version) > ytdlp.version_key(built_in) > ())
-        ours = installed_ffmpeg() is not None
-        self.ffmpeg_text.setText("Installed by ClipDock" if ours else "Found on this computer" if self._upkeep.has_ffmpeg else "Missing. Needed to join video and sound, and for MP3.")
-        self.ffmpeg_button.setText("Remove" if ours else "Install")
-        self.ffmpeg_button.setVisible(ours or not self._upkeep.has_ffmpeg)
+        if not self._upkeep.ffmpeg_is_coming:
+            ours = installed_ffmpeg() is not None
+            self.ffmpeg_text.setText("Installed by ClipDock" if ours else "Found on this computer" if self._upkeep.has_ffmpeg else "Missing. Needed to join video and sound, and for MP3.")
+            self.ffmpeg_button.setText("Remove" if ours else "Install")
+            self.ffmpeg_button.setVisible(ours or not self._upkeep.has_ffmpeg)
         ready = browser_button.is_registered()
         self.button_text.setText("Ready. The page opened again shows how to use it." if ready else "Adds a button to your browser that opens the current page here.")
         self.button_set_up.setText("Show how" if ready else "Set up")
@@ -152,34 +112,28 @@ class SettingsPage(QWidget):
         self._preferences.put(settings.PARALLEL, self.at_once.value)
         self.at_once_chosen.emit(self.at_once.value)
 
-    def _fill_sign_in(self) -> None:
-        file, browser = self._preferences.text(settings.SIGN_IN_FILE), self._preferences.text(settings.SIGN_IN_BROWSER)
-        entries = [("Not used", ""), ("From Firefox", "firefox"), (f"From {Path(file).name}" if file else "From a cookies file\u2026", "file")]
-        self.sign_in.fill(entries, "file" if file else browser)
-        explained = {
-            "": "Some videos only open when you are logged in, such as private or 18+ ones. Most do not need this. If you use Firefox, ClipDock can borrow your login from there. Chrome and Edge do not allow it.",
-            "firefox": "ClipDock uses the login you have in Firefox, and only when a site asks for one. YouTube may limit accounts that are used this way.",
-            "file": f"ClipDock uses the login saved in {file}, and only when a site asks for one. Keep this file to yourself.",
-        }
-        self.sign_in_text.setText(explained["file" if file else browser if browser in explained else ""])
-
-    def _on_sign_in(self) -> None:
-        choice, file = self.sign_in.value, ""
-        if choice == "file":
-            file, _ = QFileDialog.getOpenFileName(self, "Choose a cookies.txt file", str(Path.home()), "Cookies (*.txt)")
-        self._preferences.put(settings.SIGN_IN_FILE, file)
-        self._preferences.put(settings.SIGN_IN_BROWSER, choice if choice == "firefox" else "")
-        self._fill_sign_in()
-
-    def _set_up_button(self) -> None:
+    def set_up_button(self) -> None:
         browser_button.register()
         page = find_browser_page()
         if page is not None:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(page)))
         self.refresh()
 
+    def _show_ffmpeg(self, state: str, detail: Any) -> None:
+        if state == COMING:
+            percent = f", {detail.percent:.0f}%" if detail.percent is not None else ""
+            self.ffmpeg_text.setText(f"{detail.message}{percent}")
+            self.ffmpeg_button.setText("Pause")
+        else:
+            self.refresh()
+            if state == PAUSED:
+                self.ffmpeg_text.setText("Paused")
+                self.ffmpeg_button.setText("Continue")
+
     def _on_ffmpeg(self) -> None:
-        if installed_ffmpeg() is not None:
+        if self._upkeep.ffmpeg_is_coming:
+            self._upkeep.pause_ffmpeg()
+        elif installed_ffmpeg() is not None:
             self._upkeep.remove_ffmpeg()
         else:
             self._upkeep.install_ffmpeg()

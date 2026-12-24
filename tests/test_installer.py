@@ -12,7 +12,6 @@ from youtube_downloader import __version__
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 SCRIPT = (ROOT / "scripts/clipdock.iss").read_text(encoding="utf-8")
-WELCOME = (ROOT / "scripts/installer/info-before.txt").read_text(encoding="utf-8")
 BUILD = (ROOT / "scripts/build_exe.ps1").read_text(encoding="utf-8")
 
 
@@ -26,9 +25,8 @@ def setting(name: str) -> str:
 
 
 class InstallerTests(unittest.TestCase):
-    def test_every_place_names_the_same_version(self) -> None:
+    def test_it_names_the_same_version_as_the_program(self) -> None:
         self.assertIn(f'#define ProductVersion "{__version__}"', SCRIPT)
-        self.assertIn(f"ClipDock {__version__}", WELCOME)
 
     def test_an_update_replaces_the_old_version(self) -> None:
         self.assertIn('#define ProductAppId "{{00AB9811-ADF8-4A3C-AC93-3CDACB060EF1}"', SCRIPT)
@@ -54,11 +52,12 @@ class InstallerTests(unittest.TestCase):
         self.assertIn(r'""%1"""', registry)
 
     def test_uninstalling_leaves_the_users_files_alone(self) -> None:
-        self.assertEqual(section("UninstallDelete"), "")
+        self.assertEqual(section("UninstallDelete").strip(), r'Type: files; Name: "{localappdata}\{#ProductName}\runtime\ffmpeg*.zip.part"')
 
-    def test_the_first_page_explains_the_two_surprises(self) -> None:
-        self.assertIn("not signed", WELCOME)
-        self.assertIn("asks whether to download", WELCOME)
+    def test_it_shows_clipdocks_own_pictures_in_light_and_dark(self) -> None:
+        for name in ("WizardImageFile", "WizardSmallImageFile"):
+            self.assertTrue((ROOT / "scripts" / setting(name)).is_file(), name)
+            self.assertEqual(setting(f"{name}DynamicDark"), setting(name))
 
 
 class BuildTests(unittest.TestCase):

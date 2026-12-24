@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import logging
@@ -9,8 +10,6 @@ import os
 import shutil
 import ssl
 import subprocess
-import tempfile
-import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -20,7 +19,8 @@ from typing import Callable
 
 from .. import __version__
 from .errors import CancelledError, DependencyError
-from .models import ProgressEvent
+from .models import format_size
+from .progress import Meter, ProgressRelay
 from .settings import default_settings_directory
 
 _LOGGER = logging.getLogger(__name__)
@@ -301,15 +301,13 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _report(progress: Callable[[object], None], downloaded: int, total: int, note: str) -> None:
-    """Send one progress event."""
-
-    done = f"{note}, {downloaded / 1_048_576:.0f} of {total / 1_048_576:.0f} MB" if total > 1 else note
-    progress(ProgressEvent("installing", downloaded * 100 / total if total else None, done))
-
-
-# Seconds to wait before each new attempt after a dropped connection.
-_DOWNLOAD_RETRY_WAITS = (2.0, 6.0)
+# Seconds to wait before another try after a dropped connection.  A try that
+# brought something does not count, so a weak connection gets there in the end.
+_RETRY_WAITS = (2.0, 6.0, 12.0)
+_WORTH_MORE_TRIES = 1_000_000
+# Seconds without a single byte before the connection is given up.
+_PATIENCE = 25
+_CHUNK = 256 * 1024
 
 # Only causes another attempt can change.  A 404 means the pinned link is gone
 # and a certificate failure will be identical next time, so both are reported
@@ -319,168 +317,135 @@ _RETRYABLE_DOWNLOAD_REASONS = frozenset(
 )
 
 
+def unfinished_archive() -> Path:
+    """Where FFmpeg arrives.  What is there stays, so that it can go on from it."""
+
+    return install_targets()[-1] / f"ffmpeg-{FFMPEG_VERSION}.zip.part"
+
+
+def arrived_bytes() -> int:
+    """How much of FFmpeg is here already, from a download that was stopped."""
+
+    try:
+        return min(unfinished_archive().stat().st_size, FFMPEG_DOWNLOAD_BYTES)
+    except OSError:
+        return 0
+
+
+def discard_unfinished() -> None:
+    """Delete what arrived of FFmpeg, also of a version that is not wanted any more."""
+
+    for leftover in unfinished_archive().parent.glob("ffmpeg*.zip.part"):
+        try:
+            leftover.unlink()
+        except OSError as error:
+            _LOGGER.info("dependency_leftover_kept category=%s", type(error).__name__)
+
+
+def _no_room(folder: Path) -> DependencyError:
+    needed = FFMPEG_DOWNLOAD_BYTES - arrived_bytes() + FFMPEG_INSTALLED_BYTES
+    drive = folder.drive or str(folder.anchor)
+    return DependencyError(f"There is not enough room on drive {drive.rstrip(':')} for FFmpeg. Free {format_size(needed)} and try again.", code="disk_full")
+
+
 def _download_failure(error: BaseException) -> tuple[str, str]:
     """Return a closed-set reason and the sentence the person should read."""
 
     if isinstance(error, urllib.error.HTTPError):
         status = error.code
         if status == 429:
-            return (
-                "rate_limited",
-                "The FFmpeg download server asked this computer to slow down (HTTP 429). "
-                "Wait a few minutes and try again.",
-            )
+            return "rate_limited", "The server is limiting how fast it can be asked (HTTP 429). Wait a few minutes and try again."
         if 500 <= status <= 599:
-            return (
-                "server_error",
-                f"The FFmpeg download server failed to answer (HTTP {status}). The connection "
-                "is fine; the server is not. Try again in a few minutes.",
-            )
+            return "server_error", f"The server has a problem right now (HTTP {status}). Your connection is fine. Try again in a few minutes."
         if status == 404:
-            return (
-                "not_found",
-                "The FFmpeg download link no longer exists. Update ClipDock to get a current one.",
-            )
+            return "not_found", "This version of FFmpeg is no longer there. Update ClipDock to get a current one."
         if status in {401, 403}:
-            return (
-                "refused",
-                f"The FFmpeg download server refused the request (HTTP {status}). This is not "
-                "an internet-connection problem; try again, and if it persists, update ClipDock.",
-            )
-        return (
-            "http_error",
-            f"The FFmpeg download server answered with HTTP {status} instead of the file.",
-        )
+            return "refused", f"The server refused the request (HTTP {status}). Try again, and update ClipDock if it keeps happening."
+        return "http_error", f"The server answered with HTTP {status} instead of the file."
 
     cause = getattr(error, "reason", error)
     text = f"{type(cause).__name__} {cause}".lower()
     if isinstance(cause, ssl.SSLError) or "certificate" in text or "ssl" in text:
-        return (
-            "tls_failure",
-            "ClipDock could not establish a secure connection to the FFmpeg download server. "
-            "A proxy, antivirus, or the system certificate store may be intercepting it - the "
-            "internet connection itself can be fine.",
-        )
+        return "tls_failure", "A secure connection could not be made. A proxy or an antivirus program may be in the way."
     if isinstance(cause, TimeoutError) or "timed out" in text:
-        return (
-            "timeout",
-            "The FFmpeg download timed out before it finished. Check the connection and try again.",
-        )
+        return "timeout", "The connection became too slow. Check your internet connection and try again."
     if isinstance(error, urllib.error.URLError):
-        return (
-            "unreachable",
-            "The FFmpeg download server could not be reached. Check the internet connection and try again.",
-        )
-    return (
-        "download_failed",
-        "The FFmpeg download stopped before it finished. Check the internet connection and try again.",
-    )
+        return "unreachable", "The server could not be reached. Check your internet connection and try again."
+    return "download_failed", "The connection was interrupted. Check your internet connection and try again."
 
 
-def _wait_before_retry(seconds: float, is_cancelled: Callable[[], bool]) -> None:
-    """Sleep in short steps so Cancel during the wait takes effect at once."""
+def _download_archive(archive: Path, relay: ProgressRelay) -> None:
+    """Fetch FFmpeg, trying again for as long as that gets any further."""
 
-    deadline = time.monotonic() + seconds
-    while True:
-        if is_cancelled():
-            raise CancelledError()
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return
-        time.sleep(min(0.25, remaining))
-
-
-def _download_archive(
-    destination: Path,
-    progress: Callable[[object], None],
-    is_cancelled: Callable[[], bool],
-) -> None:
-    for attempt in range(len(_DOWNLOAD_RETRY_WAITS) + 1):
+    meter = Meter(relay)
+    failures = 0
+    while arrived_bytes() < FFMPEG_DOWNLOAD_BYTES:
+        before = arrived_bytes()
         try:
-            _download_archive_once(destination, progress, is_cancelled)
+            _fetch(archive, meter, relay)
             return
         except CancelledError:
             raise
-        except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
+        except (OSError, http.client.HTTPException) as error:
+            if getattr(error, "errno", None) == errno.ENOSPC:
+                raise _no_room(archive) from error
             reason, message = _download_failure(error)
             # Recorded by category and reason, not by message: the message can
             # contain the URL, and records are not allowed to contain local
             # paths or addresses.
-            _LOGGER.warning(
-                "dependency_download_failed category=%s reason=%s attempt=%d",
-                type(error).__name__,
-                reason,
-                attempt + 1,
-            )
-            if reason not in _RETRYABLE_DOWNLOAD_REASONS or attempt >= len(_DOWNLOAD_RETRY_WAITS):
+            _LOGGER.warning("dependency_download_failed category=%s reason=%s attempt=%d", type(error).__name__, reason, failures + 1)
+            if arrived_bytes() - before > _WORTH_MORE_TRIES:
+                failures = 0
+            if reason not in _RETRYABLE_DOWNLOAD_REASONS or failures >= len(_RETRY_WAITS):
                 raise DependencyError(message) from error
-            wait = _DOWNLOAD_RETRY_WAITS[attempt]
-            _report(
-                progress,
-                0,
-                FFMPEG_DOWNLOAD_BYTES,
-                f"Downloading FFmpeg - connection lost, retrying in {int(wait)}s "
-                f"(attempt {attempt + 2} of {len(_DOWNLOAD_RETRY_WAITS) + 1})",
-            )
-            _wait_before_retry(wait, is_cancelled)
+            meter.report("The connection was lost, trying again", force=True)
+            relay.wait(_RETRY_WAITS[failures])
+            failures += 1
 
 
-def _download_archive_once(
-    destination: Path,
-    progress: Callable[[object], None],
-    is_cancelled: Callable[[], bool],
-) -> None:
-    request = urllib.request.Request(FFMPEG_URL, headers={"User-Agent": f"ClipDock/{__version__}"})
-    connection = urllib.request.urlopen(request, timeout=60)
-    written = 0
-    with connection:
-        total = int(connection.headers.get("Content-Length") or FFMPEG_DOWNLOAD_BYTES)
-        with destination.open("wb") as stream:
-            while True:
-                if is_cancelled():
-                    raise CancelledError()
-                chunk = connection.read(256 * 1024)
-                if not chunk:
-                    break
+def _fetch(archive: Path, meter: Meter, relay: ProgressRelay) -> None:
+    """One connection: all of the file, or what is still missing of it."""
+
+    here = arrived_bytes()
+    headers = {"User-Agent": f"ClipDock/{__version__}", **({"Range": f"bytes={here}-"} if here else {})}
+    with urllib.request.urlopen(urllib.request.Request(FFMPEG_URL, headers=headers), timeout=_PATIENCE) as answer:
+        if answer.status != http.client.PARTIAL_CONTENT:
+            here = 0  # this server sends everything again
+        total = here + int(answer.headers.get("Content-Length") or 0)
+        with archive.open("ab" if here else "wb") as stream:
+            while chunk := answer.read(_CHUNK):
+                relay.check_cancelled()
                 stream.write(chunk)
-                written += len(chunk)
-                _report(progress, written, total, "Downloading FFmpeg")
-    _report(progress, written, total, "Downloading FFmpeg")
+                # Nothing may be left to write once this try has been stopped,
+                # because the next one goes on with the same file.
+                stream.flush()
+                here += len(chunk)
+                meter.note("ffmpeg", here, total, exact=True)
+                meter.report("Downloading FFmpeg")
+    if here < total:
+        raise ConnectionError("the connection ended early")
 
 
 def _verify_archive(archive: Path) -> None:
     actual = _sha256(archive)
     if actual.lower() != FFMPEG_ARCHIVE_SHA256.lower():
         _LOGGER.warning("dependency_checksum_failed stage=archive")
-        raise DependencyError(
-            "The downloaded FFmpeg archive did not match its expected checksum, so it was discarded. Try again."
-        )
+        raise DependencyError("The downloaded file was damaged or is not the expected one, so it was thrown away. Try again.")
 
 
-def _extract_ffmpeg(archive: Path, destination: Path, progress: Callable[[object], None], is_cancelled: Callable[[], bool]) -> None:
+def _extract_ffmpeg(archive: Path, destination: Path) -> None:
     """Take ffmpeg.exe out of the archive and verify the binary on its own."""
 
-    _report(progress, 0, 1, "Unpacking FFmpeg")
     try:
         with zipfile.ZipFile(archive) as package:
-            members = [
-                member
-                for member in package.infolist()
-                if Path(member.filename).name == "ffmpeg.exe"
-            ]
-            if not members:
+            member = next((member for member in package.infolist() if Path(member.filename).name == "ffmpeg.exe"), None)
+            if member is None:
                 _LOGGER.warning("dependency_archive_incomplete")
-                raise DependencyError(
-                    "The downloaded FFmpeg archive did not contain ffmpeg.exe, so it was discarded. Try again."
-                )
-            if is_cancelled():
-                raise CancelledError()
-            payload = package.read(members[0])
+                raise DependencyError("The downloaded file did not contain FFmpeg, so it was thrown away. Try again.")
+            payload = package.read(member)
     except zipfile.BadZipFile as error:
         _LOGGER.warning("dependency_archive_corrupt category=%s", type(error).__name__)
-        raise DependencyError(
-            "The downloaded FFmpeg archive was damaged and was discarded. Check the connection and try again."
-        ) from error
+        raise DependencyError("The downloaded file was damaged, so it was thrown away. Try again.") from error
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(".exe.part")
@@ -489,16 +454,13 @@ def _extract_ffmpeg(archive: Path, destination: Path, progress: Callable[[object
         actual = _sha256(temporary)
         if actual.lower() != FFMPEG_BINARY_SHA256.lower():
             _LOGGER.warning("dependency_checksum_failed stage=binary")
-            raise DependencyError(
-                "The FFmpeg binary did not match its expected checksum, so it was discarded. Try again."
-            )
+            raise DependencyError("The downloaded FFmpeg is not the expected one, so it was thrown away. Try again.")
         # Replaced rather than written in place, so an interrupted install leaves
         # either the previous working binary or nothing, never a half-written
         # file that the next launch would treat as present and then fail to run.
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
-    _report(progress, 1, 1, "Unpacking FFmpeg")
 
 
 def install_ffmpeg(
@@ -517,18 +479,31 @@ def install_ffmpeg(
         _LOGGER.info("dependency_already_present name=ffmpeg")
         return existing
 
+    relay = ProgressRelay(progress, is_cancelled)
     # Decided here, at the moment of writing, rather than assumed from the
     # lookup: only this call actually needs somewhere writable, and this is the
     # one place that can fall back without the caller having to care.
-    target = _writable_target() / "ffmpeg.exe"
-
-    with tempfile.TemporaryDirectory(prefix="clipdock-ffmpeg-") as directory:
-        archive = Path(directory) / "ffmpeg.zip"
-        _download_archive(archive, progress, is_cancelled)
-        if is_cancelled():
-            raise CancelledError()
+    target, archive = _writable_target() / "ffmpeg.exe", unfinished_archive()
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    free = free_space_bytes(archive.parent)
+    if free is not None and free < FFMPEG_DOWNLOAD_BYTES - arrived_bytes() + FFMPEG_INSTALLED_BYTES:
+        raise _no_room(archive)
+    _download_archive(archive, relay)
+    relay.emit("installing", None, "Unpacking FFmpeg", force=True)
+    try:
         _verify_archive(archive)
-        _extract_ffmpeg(archive, target, progress, is_cancelled)
+        relay.check_cancelled()
+        _extract_ffmpeg(archive, target)
+    except CancelledError:
+        raise  # it is all here, so the next start only has to unpack it
+    except OSError as error:
+        if error.errno == errno.ENOSPC:
+            raise _no_room(target) from error
+        raise DependencyError("FFmpeg could not be put in its folder. Restart the computer and try again.") from error
+    except DependencyError:
+        discard_unfinished()
+        raise
+    discard_unfinished()
     # The device scan is now out of date: it may have concluded that nothing was
     # installed, which is exactly the state that led to this download.
     forget_discovery()

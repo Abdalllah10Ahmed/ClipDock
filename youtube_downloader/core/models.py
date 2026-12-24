@@ -328,8 +328,8 @@ class VideoInfo:
     entry_index: int = 0
     # Something the user should know about what was found.
     note: str = ""
-    # What the site needed before it answered, such as "impersonate" or
-    # "sign_in".  "quick" is a first look that leaves the sizes out.
+    # What the site needed before it answered, such as "impersonate".
+    # "quick" is a first look that leaves the sizes out.
     via: tuple[str, ...] = ()
 
     @property
@@ -533,15 +533,3 @@ class PlaylistDownloadResult:
 
 ProgressCallback = Callable[[ProgressEvent], None]
 CancelCheck = Callable[[], bool]
-
-
-@dataclass(frozen=True)
-class SiteAccess:
-    """How to sign in to sites that ask for it.  Nothing is sent until one does."""
-
-    browser: str = ""
-    cookie_file: str = ""
-
-    @property
-    def configured(self) -> bool:
-        return bool(self.browser or self.cookie_file)

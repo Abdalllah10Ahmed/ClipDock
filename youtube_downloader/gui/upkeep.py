@@ -8,14 +8,19 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..core import settings, ytdlp
 from ..core.binaries import find_ffmpeg
-from ..core.dependencies import FFMPEG_DOWNLOAD_BYTES, clear_cached_ffmpeg, forget_discovery, install_ffmpeg, installed_ffmpeg
+from ..core.dependencies import clear_cached_ffmpeg, discard_unfinished, forget_discovery, install_ffmpeg, installed_ffmpeg
 from ..core.errors import AppError, CancelledError
+from ..core.models import ProgressEvent
 from ..core.settings import Preferences, default_settings_directory
 from ..core.updates import UpdateCheck, check_for_updates, download_update, is_newer, launch_installer
 from .downloads import Downloads
 from .tasks import Task, Work
 
 START_DELAY_MS = 2500
+# How far FFmpeg is: it is missing, a download waits for it, it is on its way,
+# it was paused, it could not be fetched, and it is here.
+MISSING, NEEDED, COMING, PAUSED, TROUBLE, READY = "missing", "needed", "coming", "paused", "trouble", "ready"
+_FFMPEG = "ffmpeg-install"
 
 
 class Upkeep(QObject):
@@ -23,6 +28,8 @@ class Upkeep(QObject):
     said = Signal(str, str, str, object)
     cleared = Signal(str)
     changed = Signal()
+    # One of the words above, with a ProgressEvent or a sentence where there is one.
+    ffmpeg = Signal(str, object)
     # The installer is running and needs ClipDock out of the way.
     leaving = Signal()
 
@@ -35,13 +42,15 @@ class Upkeep(QObject):
         self.engine_status = ""
         self.app_status = ""
         self.has_ffmpeg = True
+        # What to do once FFmpeg is here.
+        self._then: list[Callable[[], object]] = []
         self._start = QTimer(self)
         self._start.setSingleShot(True)
         self._start.setInterval(START_DELAY_MS)
         self._start.timeout.connect(self._first_look)
 
     def begin(self) -> None:
-        self._run("ffmpeg-look", lambda progress, cancelled: find_ffmpeg() is not None, self._on_ffmpeg_look)
+        self._run("ffmpeg-look", lambda progress, cancelled: self._look_for_ffmpeg(), self._on_ffmpeg_look)
         self._start.start()
 
     def stop(self) -> None:
@@ -63,16 +72,31 @@ class Upkeep(QObject):
             return False
         task = Task(work)
         self._busy[key] = task
-        # Freed first, so that what follows may start the same work again.
-        task.done.connect(lambda _result: self._busy.pop(key, None))
-        task.failed.connect(lambda _error: self._busy.pop(key, None))
-        task.done.connect(done)
-        if failed is not None:
-            task.failed.connect(failed)
+
+        def at_the_end(follow: Callable[[Any], object] | None) -> Callable[[Any], None]:
+            def run(value: Any) -> None:
+                if self._busy.get(key) is task:
+                    # Freed first, so that what follows may start the same work again.
+                    del self._busy[key]
+                    if follow is not None:
+                        follow(value)
+
+            return run
+
+        task.done.connect(at_the_end(done))
+        task.failed.connect(at_the_end(failed))
         if progress is not None:
-            task.progress.connect(progress)
+            task.progress.connect(lambda event: progress(event) if self._busy.get(key) is task else None)
         task.start()
         return True
+
+    def _drop(self, key: str) -> bool:
+        """Stop some work and forget it at once, however long it takes to notice."""
+
+        task = self._busy.pop(key, None)
+        if task is not None:
+            task.cancel()
+        return task is not None
 
     # --------------------------------------------------------------- ClipDock
 
@@ -83,8 +107,9 @@ class Upkeep(QObject):
         self._run("app-check", lambda progress, cancelled: check_for_updates(), lambda result: self._on_app_check(result, asked))
 
     def _on_app_check(self, result: UpdateCheck, asked: bool) -> None:
+        version = (result.latest or "").lstrip("vV")
         if result.available:
-            self.app_status = f"{result.latest} is available"
+            self.app_status = f"{version} is available"
         else:
             self.app_status = "Up to date" if result.up_to_date else f"Could not check: {result.reason}"
         self.changed.emit()
@@ -95,9 +120,9 @@ class Upkeep(QObject):
             return
         self.offered = result
         if result.can_install:
-            self.said.emit("app", f"ClipDock {result.latest} is ready to install.", "Install", lambda: self.install_app(result))
+            self.said.emit("app", f"ClipDock {version} is ready to install.", "Install", lambda: self.install_app(result))
         else:
-            self.said.emit("app", f"ClipDock {result.latest} has been released.", "Open the page", lambda: self._open(result.release_url))
+            self.said.emit("app", f"ClipDock {version} has been released.", "Open the page", lambda: self._open(result.release_url))
 
     @staticmethod
     def _open(address: str) -> None:
@@ -114,12 +139,13 @@ class Upkeep(QObject):
             self._preferences.put(settings.SKIPPED_APP_VERSION, offered.latest)
 
     def install_app(self, check: UpdateCheck) -> None:
+        version = (check.latest or "").lstrip("vV")
         self._run(
             "app-install",
             lambda progress, cancelled: download_update(check, default_settings_directory(), progress=progress, cancel_check=cancelled),
             lambda update: self._hand_over(update.path),
             lambda error: self._trouble("app", error, lambda: self.install_app(check)),
-            lambda event: self.said.emit("app", f"Downloading ClipDock {check.latest}" + (f", {event.percent:.0f}%" if event.percent else ""), "", None),
+            lambda event: self.said.emit("app", f"Downloading ClipDock {version}" + (f", {event.percent:.0f}%" if event.percent else ""), "", None),
         )
 
     def _hand_over(self, installer: Any) -> None:
@@ -200,25 +226,51 @@ class Upkeep(QObject):
 
     # ----------------------------------------------------------------- FFmpeg
 
+    @staticmethod
+    def _look_for_ffmpeg() -> bool:
+        found = find_ffmpeg() is not None
+        if found:
+            discard_unfinished()
+        return found
+
     def _on_ffmpeg_look(self, found: bool) -> None:
-        self.has_ffmpeg = found
-        self.changed.emit()
+        self._note_ffmpeg(found)
         if not found:
-            size = FFMPEG_DOWNLOAD_BYTES // 1_000_000
-            self.said.emit("ffmpeg", f"One more piece is needed: FFmpeg, which joins video and sound. It is a {size} MB download, once.", "Install", self.install_ffmpeg)
+            self.ffmpeg.emit(MISSING, None)
+
+    def _note_ffmpeg(self, found: bool) -> None:
+        self.has_ffmpeg = found
+        self._downloads.hold(not found)
+        self.changed.emit()
+
+    @property
+    def ffmpeg_is_coming(self) -> bool:
+        return _FFMPEG in self._busy
+
+    def ask_for_ffmpeg(self) -> None:
+        """A download is waiting for it."""
+
+        if not self.ffmpeg_is_coming:
+            self.ffmpeg.emit(NEEDED, None)
 
     def install_ffmpeg(self, then: Callable[[], object] | None = None) -> None:
-        def done(_path: Any) -> None:
-            self.has_ffmpeg = True
-            self.cleared.emit("ffmpeg")
-            self.changed.emit()
-            if then is not None:
-                then()
+        if then is not None:
+            self._then.append(then)
+        if self._run(_FFMPEG, install_ffmpeg, self._on_ffmpeg_here, lambda error: self.ffmpeg.emit(TROUBLE, error.message), lambda event: self.ffmpeg.emit(COMING, event)):
+            self.ffmpeg.emit(COMING, ProgressEvent("downloading", None, "Connecting"))
 
-        self._run(
-            "ffmpeg-install", install_ffmpeg, done, lambda error: self._trouble("ffmpeg", error, lambda: self.install_ffmpeg(then)),
-            lambda event: self.said.emit("ffmpeg", event.message, "Cancel", lambda: self._cancel("ffmpeg-install")),
-        )
+    def pause_ffmpeg(self) -> None:
+        if self._drop(_FFMPEG):
+            self.ffmpeg.emit(PAUSED, None)
+
+    def _on_ffmpeg_here(self, _path: Any) -> None:
+        # Whatever waited for it starts now.
+        something_waited = bool(self._then) or any(job.held for job in self._downloads.active)
+        self._note_ffmpeg(True)
+        self.ffmpeg.emit(READY, something_waited)
+        waiting, self._then = self._then, []
+        for run in waiting:
+            run()
 
     def remove_ffmpeg(self) -> bool:
         """Delete only the copy ClipDock installed itself."""
@@ -227,19 +279,11 @@ class Upkeep(QObject):
             return False
         removed = clear_cached_ffmpeg()
         forget_discovery()
-        self.has_ffmpeg = find_ffmpeg() is not None
-        self.changed.emit()
+        self._note_ffmpeg(find_ffmpeg() is not None)
         return removed
-
-    def _cancel(self, key: str) -> None:
-        if key in self._busy:
-            self._busy[key].cancel()
 
     def _trouble(self, key: str, error: AppError, again: Callable[[], object]) -> None:
         if isinstance(error, CancelledError):
-            if key == "ffmpeg":
-                self._on_ffmpeg_look(find_ffmpeg() is not None)
-            else:
-                self.cleared.emit(key)
-            return
-        self.said.emit(key, error.message, "Try again", again)
+            self.cleared.emit(key)
+        else:
+            self.said.emit(key, error.message, "Try again", again)

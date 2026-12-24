@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import time
 import unittest
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QKeyEvent
@@ -12,11 +14,12 @@ from tests.gui_support import WindowTestCase, wait
 from tests.support import SiteIE, media_folder, streams
 from youtube_downloader.core import engine as engine_module
 from youtube_downloader.core import settings, ytdlp
-from youtube_downloader.core.errors import DownloadFailure
+from youtube_downloader import __version__
+from youtube_downloader.core.errors import CancelledError, DependencyError, DownloadFailure
 from youtube_downloader.core.history import History
-from youtube_downloader.core.models import DownloadMode, PhotoFormat, SubtitleFormat, SubtitleSource, Trim, format_size
+from youtube_downloader.core.models import DownloadMode, PhotoFormat, ProgressEvent, SubtitleFormat, SubtitleSource, Trim, format_size
 from youtube_downloader.core.updates import DownloadedUpdate, UpdateCheck
-from youtube_downloader.gui import main_window, themes, upkeep
+from youtube_downloader.gui import first_start, main_window, support_page, themes, upkeep
 
 
 def link(name: str) -> str:
@@ -526,6 +529,24 @@ class UpkeepTests(WindowTestCase):
             if shown and version == "9.0.0":
                 self.window.notice.close_button.click()
 
+    def test_no_notice_hides_a_new_version_for_good(self) -> None:
+        notice, closed = self.window.notice, []
+        self.window._say("continue", "A download was not finished last time.", "Continue", lambda: closed.append("continue"))
+        self.window.upkeep._on_app_check(UpdateCheck("newer", "1", "9.0.0", installer_url="x"), asked=False)
+        self.window._say("engine", "A newer download engine is available.", "Update", None)
+        self.assertIn("9.0.0", notice.text.text())
+        self.window._say("engine", "Downloading yt-dlp, 40%", "", None)
+        self.assertIn("40%", notice.text.text(), "an answer comes first")
+        notice.close_button.click()
+        self.assertIn("9.0.0", notice.text.text())
+        self.assertEqual(self.window.preferences.text(settings.SKIPPED_APP_VERSION), "", "another notice was closed")
+        notice.close_button.click()
+        self.assertEqual(self.window.preferences.text(settings.SKIPPED_APP_VERSION), "9.0.0")
+        notice.action.click()
+        self.assertEqual(closed, ["continue"])
+        self.window._continue([])
+        self.assertFalse(notice.isVisible())
+
     def test_removing_ffmpeg_works(self) -> None:
         copy = self.folder.parent / "ffmpeg.exe"
         copy.write_bytes(b"x")
@@ -561,6 +582,8 @@ class UpkeepTests(WindowTestCase):
         with mock.patch.object(ytdlp, "check_for_update", return_value=ytdlp.EngineUpdate("2099.1.1", "2099.1.1")):
             self.composer.repair.click()
             self.assertTrue(wait(lambda: "already" in self.window.notice.text.text(), 5))
+        self.paste(link("one"))
+        self.assertFalse(self.window.notice.isVisible())
 
     def test_the_engine_is_never_switched_under_a_running_download(self) -> None:
         self.site.delay = 0.5
@@ -571,10 +594,142 @@ class UpkeepTests(WindowTestCase):
             self.finish()
             self.assertTrue(wait(lambda: reload.called, 5))
 
-    def test_a_site_that_needs_an_account_leads_to_the_setting(self) -> None:
-        self.window._repair("sign_in", lambda: self.fail("nothing is set up yet"))
-        self.assertEqual(self.window.pages.currentIndex(), 1)
-        self.assertIn("logged in", self.window.notice.text.text())
+
+class FirstStartTests(WindowTestCase):
+    """ClipDock on a computer that has no FFmpeg yet."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.window.upkeep._on_ffmpeg_look(False)
+        self.card = self.window.setup
+
+    def test_somebody_new_is_told_what_is_missing_and_how_it_works(self) -> None:
+        self.assertIn("first download", self.card.title.text())
+        self.assertEqual((self.card.go.text(), self.card.go.isVisible(), self.card.bar.isVisible()), ("Download 186 MB", True, False))
+        self.assertTrue(self.window.list.steps.isVisible())
+        self.paste(link("one"))
+        self.assertFalse(self.window.list.steps.isVisible())
+
+    def test_it_only_explains_itself_until_there_is_a_download(self) -> None:
+        self.window.upkeep._on_ffmpeg_here(None)
+        self.save("one")
+        self.finish()
+        self.composer.reset()
+        self.assertFalse(self.window.list.steps.isVisible())
+        self.close()
+        self.open()
+        self.window.upkeep._on_ffmpeg_look(False)
+        self.assertEqual((self.window.list.steps.isVisible(), self.window.setup.title.text()), (False, "FFmpeg is missing"))
+
+    def test_downloads_wait_for_ffmpeg_and_start_by_themselves(self) -> None:
+        self.card.later.click()
+        self.assertFalse(self.card.isVisible())
+        job, = self.save("one")
+        self.assertEqual((job.state, self.card.isVisible(), self.card.title.text()), ("queued", True, "Your download is waiting for FFmpeg"))
+        self.assertFalse(self.card.later.isVisible())
+        self.assertIn("Waiting for FFmpeg", self.window.list.cards[job.record.id].status.text())
+        with mock.patch.object(upkeep, "install_ffmpeg", lambda progress, is_cancelled: None):
+            self.card.go.click()
+            self.assertTrue(wait(lambda: self.card.state == upkeep.READY, 5))
+        self.finish()
+        self.assertEqual((job.state, self.files()), ("complete", ["Clip one.mp4"]))
+        self.assertIn("has started", self.card.text.text())
+
+    def test_a_waiting_download_can_be_cancelled_and_asked_for_again(self) -> None:
+        job, = self.save("one")
+        self.downloads.cancel(job.record.id)
+        self.assertEqual((job.state, self.card.isVisible()), ("cancelled", False))
+        self.downloads.resume(job.record.id)
+        self.assertEqual((job.state, self.card.isVisible()), ("queued", True))
+
+    def test_what_needs_no_ffmpeg_does_not_wait(self) -> None:
+        self.paste(link("one"))
+        self.composer.modes[DownloadMode.SUBTITLES].click()
+        self.composer.download.click()
+        self.finish()
+        self.assertEqual([job.state for job in self.downloads.jobs.values()], ["complete"])
+
+    def test_it_can_be_paused_and_continued(self) -> None:
+        starts, ends = [], []
+
+        def install(progress, is_cancelled):
+            starts.append(True)
+            progress(ProgressEvent("downloading", 40, "Downloading FFmpeg", "2 MB/s", "50s left", done=80_000_000, size=195_110_184))
+            while not is_cancelled():
+                time.sleep(0.005)
+            time.sleep(0.2)  # it takes a moment to notice
+            ends.append(True)
+            raise CancelledError()
+
+        with mock.patch.object(upkeep, "install_ffmpeg", install), mock.patch.object(first_start, "arrived_bytes", lambda: 80_000_000):
+            self.card.go.click()
+            self.assertTrue(wait(lambda: self.card.bar.percent == 40, 5))
+            self.assertEqual(self.card.numbers.text(), "40% \u00b7 76.3 MB of 186.1 MB \u00b7 2 MB/s \u00b7 50s left")
+            self.assertEqual((self.window.settings_page.ffmpeg_text.text(), self.window.settings_page.ffmpeg_button.text()), ("Downloading FFmpeg, 40%", "Pause"))
+            self.card.pause.click()
+            self.assertEqual((self.card.state, self.card.go.text()), (upkeep.PAUSED, "Continue"))
+            self.card.go.click()
+            self.assertTrue(wait(lambda: len(starts) == 2 and ends, 5))
+            wait(lambda: False, 0.1)
+            self.assertEqual(self.card.state, upkeep.COMING, "the end of the first try is no news")
+            self.window.settings_page.ffmpeg_button.click()
+            self.assertEqual((self.card.state, self.window.settings_page.ffmpeg_button.text()), (upkeep.PAUSED, "Continue"))
+            self.assertTrue(wait(lambda: len(ends) == 2, 5))
+
+    def test_a_failure_says_why_and_can_be_tried_again(self) -> None:
+        answers = [DependencyError("The server could not be reached."), None]
+
+        def install(progress, is_cancelled):
+            answer = answers.pop(0)
+            if answer is not None:
+                raise answer
+
+        with mock.patch.object(upkeep, "install_ffmpeg", install):
+            self.card.go.click()
+            self.assertTrue(wait(lambda: self.card.state == upkeep.TROUBLE, 5))
+            self.assertEqual((self.card.text.text(), self.card.go.text()), ("The server could not be reached.", "Try again"))
+            self.card.go.click()
+            self.assertTrue(wait(lambda: self.card.state == upkeep.READY, 5))
+
+    def test_every_repair_that_waits_for_it_is_done(self) -> None:
+        done = []
+        with mock.patch.object(upkeep, "install_ffmpeg", lambda progress, is_cancelled: time.sleep(0.1)):
+            for name in ("first", "second"):
+                self.window._repair("install_ffmpeg", lambda name=name: done.append(name))
+            self.assertTrue(wait(lambda: len(done) == 2, 5))
+
+
+class SupportTests(WindowTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.window.nav["support"].click()
+        self.page = self.window.support_page
+
+    def test_the_sidebar_leads_there(self) -> None:
+        self.assertTrue(self.page.isVisible())
+        self.window.nav["all"].click()
+        self.assertTrue(self.composer.isVisible())
+
+    def test_an_email_is_addressed_and_says_which_version_it_is_about(self) -> None:
+        with mock.patch.object(support_page.os, "startfile") as start:
+            self.page.write.click()
+        address = urlsplit(start.call_args.args[0])
+        fields = parse_qs(address.query)
+        self.assertEqual((address.scheme, address.path), ("mailto", "abdallah10ahmed10@gmail.com"))
+        self.assertEqual(fields["subject"], [f"ClipDock {__version__}"])
+        self.assertIn("yt-dlp", fields["body"][0])
+
+    def test_without_a_mail_program_the_address_is_copied(self) -> None:
+        with mock.patch.object(support_page.os, "startfile", side_effect=OSError("no application")):
+            self.page.write.click()
+        self.assertEqual(QGuiApplication.clipboard().text(), support_page.MAIL)
+        self.assertIn("was copied", self.page.mail_text.text())
+        self.assertEqual(self.page.copy.text(), "Copied")
+
+    def test_the_donation_opens_paypal(self) -> None:
+        with mock.patch.object(support_page.QDesktopServices, "openUrl") as opened:
+            self.page.donate.click()
+        self.assertEqual(opened.call_args.args[0].toString(), "https://paypal.me/AbdallahAhmed011")
 
 
 class LookTests(WindowTestCase):
@@ -691,11 +846,13 @@ class LookTests(WindowTestCase):
         self.assertGreaterEqual(self.composer.where.width(), self.composer.where.sizeHint().width())
 
     def test_an_open_card_does_not_share_the_page_with_an_empty_list(self) -> None:
-        self.assertTrue(self.window.list.empty.isVisible())
+        self.assertTrue(self.window.list.steps.isVisible())
         self.paste(link("one"))
-        self.assertFalse(self.window.list.empty.isVisible())
+        self.assertFalse(self.window.list.steps.isVisible() or self.window.list.empty.isVisible())
         self.composer.reset()
-        self.assertTrue(self.window.list.empty.isVisible())
+        self.assertTrue(self.window.list.steps.isVisible())
+        self.window.go("done")
+        self.assertEqual((self.window.list.steps.isVisible(), self.window.list.empty.isVisible()), (False, True))
 
     def test_changing_the_page_leaves_no_button_in_focus(self) -> None:
         self.save("song")

@@ -96,11 +96,11 @@ class Kept:
     raw: dict[str, Any] | None
 
 
-def keep(folder: Path, *, url: str, entry: int, format: str, via: tuple[str, ...], raw: dict[str, Any] | None) -> None:
+def keep(folder: Path, *, url: str, entry: int, format: str, via: tuple[str, ...], raw: dict[str, Any]) -> None:
     """Leave a note beside the pieces for whoever continues them."""
 
     write_json(folder / _NOTE, {
-        "url": url, "entry": entry, "format": format, "via": list(via), "good_until": good_until(raw or {}), "raw": slim(raw) if raw else None,
+        "url": url, "entry": entry, "format": format, "via": list(via), "good_until": good_until(raw), "raw": slim(raw),
     })
 
 

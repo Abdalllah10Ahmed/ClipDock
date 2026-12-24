@@ -10,7 +10,7 @@ from tests.support import SiteTestCase, media_folder, streams
 from youtube_downloader.core import pages, ytdlp
 from youtube_downloader.core.engine import Engine
 from youtube_downloader.core.errors import AppError, failure
-from youtube_downloader.core.models import DownloadMode, LinkDownloadRequest, PlaylistInfo, SiteAccess
+from youtube_downloader.core.models import DownloadMode, LinkDownloadRequest, PlaylistInfo
 
 
 def described(kind: str = "VideoObject", **details: object) -> str:
@@ -158,7 +158,7 @@ class PageTests(SiteTestCase):
             self.site.refusals, self.site.refusal_text = refusals, "NG Guard"
             with self.subTest(refusals), self.assertRaises(AppError) as caught:
                 self.engine.inspect(address)
-            self.assertEqual((caught.exception.code, caught.exception.action), ("verification_required", "sign_in"))
+            self.assertEqual((caught.exception.code, caught.exception.action), ("verification_required", "retry"))
 
     def test_a_plain_refusal_is_not_called_a_robot_check(self) -> None:
         address = self.page("closed", "")
@@ -171,8 +171,8 @@ class PageTests(SiteTestCase):
 class LadderTests(unittest.TestCase):
     """Which approach follows which refusal."""
 
-    def another(self, url: str, code: str, *via: str, browser: str = ""):
-        return Engine(access=lambda: SiteAccess(browser=browser))._another_way(url, code, via)
+    def another(self, url: str, code: str, *via: str):
+        return Engine()._another_way(url, code, via)
 
     def test_a_refusal_is_answered_like_a_browser_and_then_from_the_page(self) -> None:
         self.assertEqual(self.another("https://a.test/v", "refused"), ("impersonate",))
@@ -182,7 +182,6 @@ class LadderTests(unittest.TestCase):
     def test_a_page_behind_a_login_is_not_searched_for_something_else(self) -> None:
         self.assertIsNone(self.another("https://a.test/v", "login_required"))
         self.assertEqual(self.another("https://vimeo.com/1084537", "login_required"), ("impersonate", "page"))
-        self.assertEqual(self.another("https://vimeo.com/1084537", "login_required", browser="firefox"), ("sign_in",))
 
     def test_a_site_that_says_removed_is_believed(self) -> None:
         self.assertIsNone(self.another("https://a.test/v", "unavailable"))

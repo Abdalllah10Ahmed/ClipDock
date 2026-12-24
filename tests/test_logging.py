@@ -68,10 +68,10 @@ class ClassifiedReasonTests(unittest.TestCase):
     def test_the_common_causes_lead_to_the_right_offer(self) -> None:
         # Real yt-dlp messages, collected from about 130 sites.
         cases = {
-            "ERROR: [Reddit] 6rrwyj: Account authentication is required. Use --cookies-from-browser or --cookies": ("login_required", "sign_in"),
-            "ERROR: [Douyin] 69: Fresh cookies (not necessarily logged in) are needed": ("login_required", "sign_in"),
-            "ERROR: [youtube] a: Sign in to confirm you\u2019re not a bot. Use --cookies-from-browser": ("verification_required", "sign_in"),
-            "ERROR: [youtube] a: Sign in to confirm your age. This video may be inappropriate for some users.": ("age_restricted", "sign_in"),
+            "ERROR: [Reddit] 6rrwyj: Account authentication is required. Use --cookies-from-browser or --cookies": ("login_required", ""),
+            "ERROR: [Douyin] 69: Fresh cookies (not necessarily logged in) are needed": ("login_required", ""),
+            "ERROR: [youtube] a: Sign in to confirm you\u2019re not a bot. Use --cookies-from-browser": ("verification_required", "retry"),
+            "ERROR: [youtube] a: Sign in to confirm your age. This video may be inappropriate for some users.": ("age_restricted", ""),
             "ERROR: [youtube] a: Private video. Sign in if you've been granted access to this video": ("private", ""),
             "ERROR: [youtube] a: This live stream recording is not available.": ("live_event", ""),
             "ERROR: [archive.org] x: Unable to download webpage: HTTP Error 404: Not Found": ("not_found", ""),

@@ -126,7 +126,7 @@ def check(engine: Engine, site: Site, folder: Path | None = None) -> Result:
         try:
             info = engine.inspect(link)
             kind = _kind_of(info, link)
-            how = _HOW.get(getattr(info, "via", ()), "signed in")
+            how = _HOW.get(getattr(info, "via", ()), "another way")
             detail = _described(info)
             outcome = "works" if kind == site.kind or site.kind not in PLAYABLE else "FAILS"
             if site.kind == "not working" and kind == "photos":

@@ -121,7 +121,7 @@ class Button(SoftHover, QPushButton, Themed):
         self._light_ink, self._light_radius = colours.hover, colours.radius
         if self._icon:
             primary = self.property("role") == "primary"
-            self.setIcon(icons.icon(self._icon, colours.on_accent if primary else colours.muted, colours.muted, checked=colours.accent if self.isCheckable() else None))
+            self.setIcon(icons.icon(self._icon, colours.on_accent if primary else colours.muted, colours.muted, checked=colours.mark if self.isCheckable() else None))
             self.setIconSize(QSize(18, 18))
 
 
@@ -199,7 +199,7 @@ class ModeButton(SoftHover, QToolButton, Themed):
 
     def apply_colours(self, colours: Colours) -> None:
         self._light_ink, self._light_radius = colours.hover, colours.radius
-        self.setIcon(icons.icon(self._icon, colours.muted, colours.faint, checked=colours.accent))
+        self.setIcon(icons.icon(self._icon, colours.muted, colours.faint, checked=colours.mark))
         self.setIconSize(QSize(17, 17))
 
     def set_compact(self, compact: bool) -> None:
@@ -637,10 +637,19 @@ class _Tick(QStyledItemDelegate):
         painter.restore()
 
 
-class Notice(QFrame, Themed):
-    """One line across the page with one thing to do about it."""
+# Of several things on offer, the weightier one is shown first.
+_WEIGHT = {"app": 3, "engine": 2, "continue": 1}
 
-    dismissed = Signal()
+
+class Notice(QFrame, Themed):
+    """One line across the page with one thing to do about it.
+
+    There may be several at a time.  The others wait below and get their turn
+    when the one that is shown has been dealt with.
+    """
+
+    # Which one was closed.
+    dismissed = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -656,32 +665,44 @@ class Notice(QFrame, Themed):
         row.addWidget(self.text, 1)
         row.addWidget(self.action)
         row.addWidget(self.close_button)
-        self._run: Callable[[], object] | None = None
-        self.action.clicked.connect(lambda: self._run and self._run())
+        # By key: the text, the word on the button and what the button does.
+        self._notes: dict[str, tuple[str, str, Callable[[], object] | None]] = {}
+        self.action.clicked.connect(self._act)
         self.key = ""
         self.hide()
 
-    def present(self, key: str, text: str, action: str = "", run: Callable[[], object] | None = None, *, closable: bool = True) -> None:
-        self.key = key
-        self.text.setText(text)
-        self._run = run
-        self.action.setText(action)
-        self.action.setVisible(bool(action))
-        self.close_button.setVisible(closable)
-        self.show()
+    def present(self, key: str, text: str, action: str = "", run: Callable[[], object] | None = None) -> None:
+        self._notes.pop(key, None)
+        self._notes[key] = text, action, run
+        self._show_first()
 
     def clear(self, key: str) -> None:
-        if self.key == key:
-            self.key = ""
-            self.hide()
+        if self._notes.pop(key, None) is not None:
+            self._show_first()
+
+    def _show_first(self) -> None:
+        # What was just said answers something, so it goes before any offer.
+        said = [key for key, (_, action, _) in self._notes.items() if not action]
+        self.key = said[-1] if said else max(self._notes, key=lambda key: _WEIGHT.get(key, 0), default="")
+        if self.key:
+            text, action, _ = self._notes[self.key]
+            self.text.setText(text)
+            self.action.setText(action)
+            self.action.setVisible(bool(action))
+        self.setVisible(bool(self.key))
+
+    def _act(self) -> None:
+        _, _, run = self._notes.get(self.key, ("", "", None))
+        if run is not None:
+            run()
 
     def _dismiss(self) -> None:
-        self.key = ""
-        self.hide()
-        self.dismissed.emit()
+        closed = self.key
+        self.clear(closed)
+        self.dismissed.emit(closed)
 
     def apply_colours(self, colours: Colours) -> None:
-        self._icon.setPixmap(icons.pixmap("info", colours.accent, 18, self.devicePixelRatioF()))
+        self._icon.setPixmap(icons.pixmap("info", colours.mark, 18, self.devicePixelRatioF()))
 
 
 def apply_colours(root: QWidget, colours: Colours) -> None:

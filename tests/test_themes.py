@@ -69,6 +69,11 @@ class ThemeTests(unittest.TestCase):
                 worst = min(contrast(over(getattr(c, role), paint), paint) for paint in surfaces[surface])
                 with self.subTest(theme=theme.id, surface=surface, role=role):
                     self.assertGreaterEqual(round(worst, 2), 4.5)
+            # Icons need less than words do, but thin lines are easily lost.
+            for surface, role in (("selected", "mark"), ("mode", "mark"), ("card", "mark")):
+                worst = min(contrast(over(getattr(c, role), paint), paint) for paint in surfaces[surface])
+                with self.subTest(theme=theme.id, surface=surface, role=role):
+                    self.assertGreaterEqual(round(worst, 2), 3)
             for button in filter(None, (c.accent, c.accent_to)):
                 for light in ("#00000000", c.hover):
                     with self.subTest(theme=theme.id, button=button, light=light):
@@ -96,6 +101,9 @@ class ThemeTests(unittest.TestCase):
             with self.subTest(shade):
                 c = themes.with_accent(themes._LIGHT, QColor(shade)).colours
                 self.assertGreaterEqual(round(contrast(over(c.on_accent, (0, 0, 0)), over(c.accent, (0, 0, 0))), 2), 4.5)
+                for theme in (themes._LIGHT, themes._DARK):
+                    c = themes.with_accent(theme, QColor(shade)).colours
+                    self.assertGreaterEqual(round(contrast(over(c.mark, (0, 0, 0)), over(c.selected, (0, 0, 0))), 2), 3)
         self.assertEqual(themes.with_accent(themes._LIGHT, QColor()), themes._LIGHT)
 
     def test_every_choice_leads_to_a_theme(self) -> None:

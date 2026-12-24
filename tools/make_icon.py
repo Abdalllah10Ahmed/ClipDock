@@ -95,6 +95,47 @@ def _stroke(painter: QPainter, path: QPainterPath, ink: QColor, width: float) ->
     painter.restore()
 
 
+def _draw_mark(painter: QPainter, area: QRectF, ink: QColor) -> None:
+    """The two arrowheads, without the tile, filling a square ``area``."""
+
+    painter.save()
+    painter.translate(area.topLeft())
+    painter.scale(area.width(), area.height())
+    # Zoom the mark 8% about its centre.  At the coordinates below it spans
+    # about 63% of the canvas, and at 256 pixels anything smaller reads as an
+    # afterthought floating in the middle of the tile.
+    painter.translate(0.5, 0.5)
+    painter.scale(1.08, 1.08)
+    painter.translate(-0.5, -0.5)
+
+    # The outer head: the main component, and the one that has to hold the shape at
+    # 16 pixels.
+    _stroke(
+        painter,
+        _arrow_head((0.500, 0.805), (0.0, 1.0), 0.500, 0.585, 0.075),
+        ink,
+        0.082,
+    )
+    # The inner head.  At 0.265 wide the clearance between the two heads is
+    # about 0.028 of the canvas at its tightest, and that tightest point is
+    # the inner head's base corners rather than its tip.
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(ink))
+    painter.drawPath(_arrow_head((0.500, 0.695), (0.0, 1.0), 0.235, 0.265, 0.050))
+    painter.restore()
+
+
+def _encoded(pixmap: QPixmap) -> bytes:
+    # The QByteArray must outlive the QBuffer, so it is kept as a named local.
+    storage = QByteArray()
+    buffer = QBuffer(storage)
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    if not pixmap.save(buffer, "PNG"):
+        raise RuntimeError("Qt could not encode the icon as PNG.")
+    buffer.close()
+    return bytes(storage)
+
+
 def render_icon(size: int) -> bytes:
     """Render one square app icon and return its encoded PNG bytes."""
 
@@ -114,44 +155,35 @@ def render_icon(size: int) -> bytes:
         painter.drawRoundedRect(
             QRectF(inset, inset, span, span), span * 0.235, span * 0.235
         )
-
-        white = QColor(INK)
-        painter.save()
-        painter.translate(inset, inset)
-        painter.scale(span, span)
-        # Zoom the mark 8% about its centre.  At the coordinates below it spans
-        # about 63% of the canvas, and at 256 pixels anything smaller reads as an
-        # afterthought floating in the middle of the tile.
-        painter.translate(0.5, 0.5)
-        painter.scale(1.08, 1.08)
-        painter.translate(-0.5, -0.5)
-
-        # The outer head: the main component, and the one that has to hold the shape at
-        # 16 pixels.
-        _stroke(
-            painter,
-            _arrow_head((0.500, 0.805), (0.0, 1.0), 0.500, 0.585, 0.075),
-            white,
-            0.082,
-        )
-        # The inner head.  At 0.265 wide the clearance between the two heads is
-        # about 0.028 of the canvas at its tightest, and that tightest point is
-        # the inner head's base corners rather than its tip.
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(white))
-        painter.drawPath(_arrow_head((0.500, 0.695), (0.0, 1.0), 0.235, 0.265, 0.050))
-        painter.restore()
+        _draw_mark(painter, QRectF(inset, inset, span, span), QColor(INK))
     finally:
         painter.end()
+    return _encoded(pixmap)
 
-    # The QByteArray must outlive the QBuffer, so it is kept as a named local.
-    storage = QByteArray()
-    buffer = QBuffer(storage)
-    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    if not pixmap.save(buffer, "PNG"):
-        raise RuntimeError("Qt could not encode the icon as PNG.")
-    buffer.close()
-    return bytes(storage)
+
+def render_side(width: int, height: int) -> bytes:
+    """The picture on the installer's last page: the mark, alone on its graphite."""
+
+    pixmap = QPixmap(width, height)
+    pixmap.fill(QColor(TILE))
+    painter = QPainter(pixmap)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        size = width * 0.7
+        _draw_mark(painter, QRectF((width - size) / 2, (height - size) * 0.44, size, size), QColor(INK))
+    finally:
+        painter.end()
+    return _encoded(pixmap)
+
+
+def write_installer_pictures(directory: Path) -> list[Path]:
+    """The two pictures scripts/clipdock.iss asks for, large enough for any screen."""
+
+    directory.mkdir(parents=True, exist_ok=True)
+    pictures = {directory / "side.png": render_side(410, 785), directory / "logo.png": render_icon(148)}
+    for path, content in pictures.items():
+        path.write_bytes(content)
+    return list(pictures)
 
 
 def write_pngs(directory: Path, sizes: tuple[int, ...] = PNG_SIZES) -> list[Path]:
@@ -205,6 +237,11 @@ def main() -> int:
         help="Where to write the standalone PNG ladder. Defaults to the folder "
         "holding the .ico; pass 'none' to skip.",
     )
+    parser.add_argument(
+        "--installer-dir",
+        default=None,
+        help="Where to write the installer's pictures. Left out, none are written.",
+    )
     arguments = parser.parse_args()
     # A QGuiApplication must stay alive while QPixmap objects are used.
     app = QGuiApplication.instance() or QGuiApplication([])
@@ -222,6 +259,8 @@ def main() -> int:
             written = write_pngs(png_dir, PNG_SIZES)
             if written:
                 print(f"Wrote {len(written)} PNGs in {png_dir}")
+        if arguments.installer_dir:
+            print(f"Wrote {len(write_installer_pictures(Path(arguments.installer_dir)))} pictures in {arguments.installer_dir}")
     finally:
         del app
     return 0

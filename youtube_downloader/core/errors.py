@@ -14,7 +14,6 @@ from typing import Any
 
 # What the button on a failed download offers to do.
 ACTION_RETRY = "retry"
-ACTION_SIGN_IN = "sign_in"
 ACTION_UPDATE_ENGINE = "update_engine"
 ACTION_INSTALL_FFMPEG = "install_ffmpeg"
 ACTION_NONE = ""
@@ -95,8 +94,7 @@ CAUSES: tuple[Cause, ...] = (
     Cause(
         "age_restricted",
         ("age-restricted", "age restricted", "confirm your age", "inappropriate for some users"),
-        "This is for adults (18+). The site only shows it to people who are logged in.",
-        ACTION_SIGN_IN,
+        "This is for adults (18+). The site only shows it to people who are logged in, so ClipDock cannot save it.",
     ),
     Cause(
         "region_locked",
@@ -106,8 +104,8 @@ CAUSES: tuple[Cause, ...] = (
     Cause(
         "verification_required",
         ("confirm you are not a bot", "confirm you're not a bot", "confirm you\u2019re not a bot", "anti-bot challenge", "attention required! | cloudflare", "captcha"),
-        "The site wants to check that you are not a robot. Waiting a while, or using your login, can help.",
-        ACTION_SIGN_IN,
+        "The site wants to check that you are not a robot. Wait a while, then try again.",
+        ACTION_RETRY,
         DownloadFailure,
     ),
     Cause("premium", ("premium subscription", "premium members", "premium only", "subscribers only", "paid content", "requires a subscription", "requires payment"), "This is only for paying subscribers of the site."),
@@ -118,8 +116,7 @@ CAUSES: tuple[Cause, ...] = (
             "authentication is required", "account cookies", "use --cookies", "cookies are needed", "cookies (not necessarily logged in)", "cookies from browser",
             "registered users", "you need to log in", "empty media response",
         ),
-        "The site only shows this to people who are logged in.",
-        ACTION_SIGN_IN,
+        "The site only shows this to people who are logged in, so ClipDock cannot save it.",
     ),
     Cause(
         "js_runtime",

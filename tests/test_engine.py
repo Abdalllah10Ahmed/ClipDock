@@ -14,8 +14,9 @@ from youtube_downloader.core import clips, history, staging
 from youtube_downloader.core import engine as engine_module
 from youtube_downloader.core.engine import Engine
 from youtube_downloader.core.errors import AppError, CancelledError
+from youtube_downloader.core.progress import ProgressRelay
 from youtube_downloader.core.models import (
-    DownloadMode, DownloadRequest, LinkDownloadRequest, PlaylistDownloadRequest, PlaylistInfo, PlaylistMedia, PlaylistQuality, SiteAccess,
+    DownloadMode, DownloadRequest, LinkDownloadRequest, PlaylistDownloadRequest, PlaylistInfo, PlaylistMedia, PlaylistQuality,
     SubtitleFormat, SubtitleSource, Trim, VideoInfo,
 )
 
@@ -76,21 +77,12 @@ class ReadingTests(SiteTestCase):
         self.assertIn("Netflix", caught.exception.message)
         self.assertEqual(SiteIE.reads, [])
 
-    def test_signing_in_is_only_used_after_a_site_asks(self) -> None:
-        engine = Engine(ffmpeg_path=FFMPEG, access=lambda: SiteAccess(browser="firefox"))
-        used = []
-        original = engine._options
-
-        def options(relay, via=()):
-            used.append(via)
-            return original(relay, tuple(item for item in via if item != "sign_in"))
-
-        with mock.patch.object(engine, "_options", options):
-            engine.inspect(site("one"))
-            self.assertNotIn("sign_in", [item for via in used for item in via])
-            with self.assertRaises(AppError):
-                engine.inspect(site("private"))
-        self.assertIn("sign_in", used[-1])
+    def test_nobodys_login_is_ever_used(self) -> None:
+        with self.assertRaises(AppError) as caught:
+            self.engine.inspect(site("private"))
+        self.assertEqual((caught.exception.code, caught.exception.action), ("private", ""))
+        for via in ((), ("quick",), ("impersonate",), ("impersonate", "page")):
+            self.assertFalse({"cookiefile", "cookiesfrombrowser", "username", "password", "usenetrc"} & self.engine._options(ProgressRelay(None, None), via).keys())
 
 
 class SavingTests(SiteTestCase):

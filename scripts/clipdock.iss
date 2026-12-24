@@ -4,6 +4,7 @@
 #define ProductName "ClipDock"
 #define ProductVersion "0.6.0"
 #define ProductPublisher "ClipDock"
+#define ProductPage "https://github.com/Abdalllah10Ahmed/ClipDock"
 #define ProductExeName "ClipDock.exe"
 ; Never change this: Windows recognises an existing installation by it.
 #define ProductAppId "{{00AB9811-ADF8-4A3C-AC93-3CDACB060EF1}"
@@ -14,6 +15,10 @@ AppName={#ProductName}
 AppVersion={#ProductVersion}
 AppVerName={#ProductName} {#ProductVersion}
 AppPublisher={#ProductPublisher}
+AppPublisherURL={#ProductPage}
+AppSupportURL={#ProductPage}#support
+AppUpdatesURL={#ProductPage}/releases
+AppContact=abdallah10ahmed10@gmail.com
 VersionInfoVersion={#ProductVersion}
 VersionInfoProductVersion={#ProductVersion}
 VersionInfoCompany={#ProductPublisher}
@@ -31,8 +36,14 @@ Compression=lzma2
 SolidCompression=no
 SetupIconFile=..\assets\app.ico
 UninstallDisplayIcon={app}\{#ProductExeName}
-WizardStyle=modern
-InfoBeforeFile=installer\info-before.txt
+; Light or dark, whichever Windows is set to.
+WizardStyle=modern dynamic windows11 hidebevels
+WizardImageFile=installer\side.png
+WizardImageFileDynamicDark=installer\side.png
+WizardSmallImageFile=installer\logo.png
+WizardSmallImageFileDynamicDark=installer\logo.png
+; Two pages, a folder and two boxes to tick, and then it installs.
+DisableReadyPage=yes
 CloseApplications=yes
 RestartApplications=no
 SetupLogging=yes
@@ -40,11 +51,27 @@ SetupLogging=yes
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[Messages]
+SetupWindowTitle=%1
+WizardSelectDir=Where should [name] go?
+SelectDirDesc=It installs for you only and does not need an administrator.
+SelectDirLabel3=This folder is fine for most people.
+SelectDirBrowseLabel=To put it somewhere else, click Browse.
+WizardSelectTasks=Two small choices
+SelectTasksDesc=You need neither. ClipDock is always in the Start menu.
+SelectTasksLabel2=Tick what you would like:
+WizardInstalling=Installing [name]
+InstallingLabel=This takes less than a minute.
+FinishedHeadingLabel=[name] is ready
+FinishedLabel=Paste a link, get the file.%n%nThe first time you open it, ClipDock shows how it works and offers the one thing it still needs.
+FinishedLabelNoIcons=Paste a link, get the file.
+ClickFinish=To remove it one day, use Installed apps in the settings of Windows. Your downloaded files always stay.
+
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "Put ClipDock on the desktop"; Flags: unchecked
 ; Named differently from 0.5, where it was ticked for everyone.  Setup would
 ; otherwise remember that as a choice people had made.
-Name: "openatsignin"; Description: "Open ClipDock when I sign in to Windows"; GroupDescription: "Starting:"; Flags: unchecked
+Name: "openatsignin"; Description: "Open ClipDock when I sign in to Windows"; Flags: unchecked
 
 [InstallDelete]
 ; Parts of an older version must not mix with the new one.
@@ -70,6 +97,18 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "{#ProductName}"; Flags: deletevalue; Tasks: not openatsignin
 
 [Run]
-Filename: "{app}\{#ProductExeName}"; Description: "Start {#ProductName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#ProductExeName}"; Description: "Open {#ProductName} now"; Flags: nowait postinstall skipifsilent
 ; An update from inside ClipDock runs silently, and should end where it began.
 Filename: "{app}\{#ProductExeName}"; Flags: nowait; Check: WizardSilent
+
+[UninstallDelete]
+; What arrived of FFmpeg, if it was never finished.  Everything else stays.
+Type: files; Name: "{localappdata}\{#ProductName}\runtime\ffmpeg*.zip.part"
+
+[Code]
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  { There is no page after this one that would ask again. }
+  if CurPageID = wpSelectTasks then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+end;

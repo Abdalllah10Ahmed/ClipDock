@@ -12,17 +12,18 @@ from PySide6.QtWidgets import QApplication, QButtonGroup, QHBoxLayout, QLineEdit
 
 from ..core import history, settings
 from ..core.engine import Engine
-from ..core.errors import ACTION_INSTALL_FFMPEG, ACTION_SIGN_IN, ACTION_UPDATE_ENGINE
+from ..core.errors import ACTION_INSTALL_FFMPEG, ACTION_UPDATE_ENGINE
 from ..core.history import History
 from ..core.links import find_links
-from ..core.models import SiteAccess
 from ..core.settings import Preferences
 from . import frame, pictures
 from .composer import Composer
 from .download_list import FILTERS, DownloadList
 from .downloads import Downloads, Job
+from .first_start import SetupCard
 from .settings_page import SettingsPage
 from .style import L, M, S, XL, stylesheet
+from .support_page import SupportPage
 from .themes import colour, resolve, stored_choice
 from .upkeep import Upkeep
 from .widgets import Button, Notice, apply_colours, label
@@ -32,6 +33,8 @@ SIDEBAR_WIDTH, NARROW_SIDEBAR = 208, 64
 # Below this width the sidebar shows only its icons.
 NARROW = 1000
 PAGE_WIDTH = 860
+# What is not about downloads: a name, and the page it opens.
+_OTHER_PAGES = {"support": ("Support", 1), "settings": ("Settings", 2)}
 
 
 class MainWindow(frame.FramedWindow):
@@ -42,12 +45,14 @@ class MainWindow(frame.FramedWindow):
         self.setAcceptDrops(True)
         self.setMinimumSize(780, 560)
         self.preferences = preferences or Preferences()
-        self.engine = engine or Engine(access=self._access)
+        self.engine = engine or Engine()
         store = store or History()
         self.downloads = Downloads(self.engine, store, self.preferences.number(settings.PARALLEL, 3, 1, 6))
         self.composer = Composer(self.engine, self.preferences)
         self.upkeep = Upkeep(self.preferences, self.downloads, lambda: self.composer.is_busy)
         self.list = DownloadList(self.downloads)
+        self.setup = SetupCard(is_new=not self.downloads.jobs)
+        self.support_page = SupportPage()
         self.settings_page = SettingsPage(self.preferences, self.upkeep)
         self._leaving = False
         self._narrow = False
@@ -81,10 +86,10 @@ class MainWindow(frame.FramedWindow):
         column.addWidget(name)
         group = QButtonGroup(self)
         self.nav: dict[str, Button] = {}
-        for key, icon in (("all", "all"), ("active", "active"), ("done", "done"), ("failed", "failed"), ("settings", "settings")):
-            if key == "settings":
+        for key, icon in (("all", "all"), ("active", "active"), ("done", "done"), ("failed", "failed"), ("support", "heart"), ("settings", "settings")):
+            if key == "support":
                 column.addStretch(1)
-            button = Button("Settings" if key == "settings" else FILTERS[key][0], "nav", icon, lambda key=key: self.go(key))
+            button = Button(self._name_of(key), "nav", icon, lambda key=key: self.go(key))
             button.setCheckable(True)
             group.addButton(button)
             self.nav[key] = button
@@ -101,10 +106,14 @@ class MainWindow(frame.FramedWindow):
         holder.addWidget(self.notice)
         right.addLayout(holder)
         self.pages = QStackedWidget()
-        self.pages.addWidget(self._page(self.composer, self.list))
-        self.pages.addWidget(self._page(self.settings_page))
+        for parts in ((self.setup, self.composer, self.list), (self.support_page,), (self.settings_page,)):
+            self.pages.addWidget(self._page(*parts))
         right.addWidget(self.pages, 1)
         row.addLayout(right, 1)
+
+    @staticmethod
+    def _name_of(key: str) -> str:
+        return (_OTHER_PAGES.get(key) or FILTERS[key])[0]
 
     @staticmethod
     def _page(*parts: QWidget) -> QScrollArea:
@@ -143,7 +152,7 @@ class MainWindow(frame.FramedWindow):
 
     def _connect(self) -> None:
         self.composer.ready.connect(self._start)
-        self.composer.state_changed.connect(lambda state: self.list.set_beside_card(state != "hint"))
+        self.composer.state_changed.connect(self._on_composer_changed)
         self.composer.fix.connect(lambda action: self._repair(action, self.composer.read_again))
         self.list.asked.connect(self._on_asked)
         self.downloads.counts_changed.connect(self._count)
@@ -155,6 +164,11 @@ class MainWindow(frame.FramedWindow):
         self.upkeep.said.connect(self._say)
         self.upkeep.cleared.connect(self.notice.clear)
         self.upkeep.leaving.connect(self._hand_over)
+        self.upkeep.ffmpeg.connect(self.setup.show_state)
+        self.setup.wanted.connect(self.upkeep.install_ffmpeg)
+        self.setup.paused.connect(self.upkeep.pause_ffmpeg)
+        self.downloads.held.connect(self._on_held)
+        self.list.steps.set_up_button.connect(self.settings_page.set_up_button)
         self.notice.dismissed.connect(self._on_notice_closed)
         QGuiApplication.styleHints().colorSchemeChanged.connect(lambda _scheme: self.apply_theme())
         for keys, action in (("Ctrl+L", self.focus_link), ("Ctrl+,", lambda: self.go("settings")), (QKeySequence.StandardKey.Paste, self._paste)):
@@ -216,9 +230,9 @@ class MainWindow(frame.FramedWindow):
         if focused is not None:
             focused.clearFocus()
         self.nav[page].setChecked(True)
-        if page == "settings":
+        if page in _OTHER_PAGES:
             self.settings_page.refresh()
-            self.pages.setCurrentIndex(1)
+            self.pages.setCurrentIndex(_OTHER_PAGES[page][1])
             return
         self.pages.setCurrentIndex(0)
         self.composer.setVisible(page == "all")
@@ -230,6 +244,12 @@ class MainWindow(frame.FramedWindow):
         self.composer.link.selectAll()
 
     # ------------------------------------------------------------------ links
+
+    def _on_composer_changed(self, state: str) -> None:
+        self.list.set_beside_card(state != "hint")
+        if state == "reading":
+            # An answer about the link before is of no use any more.
+            self.notice.clear("answer")
 
     def _paste(self) -> None:
         """Ctrl+V anywhere reads the link, unless a field wants the text."""
@@ -256,7 +276,7 @@ class MainWindow(frame.FramedWindow):
             self.composer.take(link)
         elif unread:
             self.go("all")
-            self._say("unread", "The address of that page could not be read. Copy it in the browser, then press Ctrl+V here.", "", None)
+            self._say("answer", "The address of that page could not be read. Copy it in the browser, then press Ctrl+V here.", "", None)
 
     @staticmethod
     def _dropped_text(data: Any) -> str:
@@ -300,12 +320,17 @@ class MainWindow(frame.FramedWindow):
 
     def _count(self) -> None:
         for key, button in self.nav.items():
-            text = "Settings" if key == "settings" else FILTERS[key][0]
+            text = self._name_of(key)
             count = len(self.downloads.in_state(*FILTERS[key][1])) if key in {"active", "failed"} else 0
             text = f"{text}  {count}" if count else text
             button.setText("" if self._narrow else text)
             button.setToolTip(text if self._narrow else "")
             button.setAccessibleName(text)
+        self.setup.set_waiting(any(job.held for job in self.downloads.active))
+
+    def _on_held(self) -> None:
+        self.setup.set_waiting(True)
+        self.upkeep.ask_for_ffmpeg()
 
     def _on_asked(self, verb: str, job_id: str) -> None:
         job = self.downloads.jobs.get(job_id)
@@ -338,18 +363,19 @@ class MainWindow(frame.FramedWindow):
     def _repair(self, action: str, again: Any) -> None:
         """Do what a failure asked for, then try the same thing again."""
 
-        if action == ACTION_SIGN_IN:
-            if self._access().configured:
-                again()
-            else:
-                self.go("settings")
-                self._say("sign-in", "This one only opens when you are logged in. Choose below where to take your login from, then try again.", "", None)
-        elif action == ACTION_UPDATE_ENGINE:
-            self._say("engine", "Looking for a newer download engine", "", None)
-            self.upkeep.check_engine(then=lambda problem: self._say("engine", problem, "", None) if problem else again())
+        if action == ACTION_UPDATE_ENGINE:
+            self._say("answer", "Looking for a newer download engine", "", None)
+            self.upkeep.check_engine(then=lambda problem: self._on_engine_checked(problem, again))
         elif action == ACTION_INSTALL_FFMPEG:
             self.upkeep.install_ffmpeg(again)
         else:
+            again()
+
+    def _on_engine_checked(self, problem: str, again: Any) -> None:
+        if problem:
+            self._say("answer", problem, "", None)
+        else:
+            self.notice.clear("answer")
             again()
 
     def _offer_to_continue(self) -> None:
@@ -368,12 +394,9 @@ class MainWindow(frame.FramedWindow):
     def _say(self, key: str, text: str, action: str, run: Any) -> None:
         self.notice.present(key, text, action, run)
 
-    def _on_notice_closed(self) -> None:
-        if self.upkeep.app_status.endswith("is available"):
+    def _on_notice_closed(self, key: str) -> None:
+        if key == "app" and self.upkeep.app_status.endswith("is available"):
             self.upkeep.skip_app()
-
-    def _access(self) -> SiteAccess:
-        return SiteAccess(self.preferences.text(settings.SIGN_IN_BROWSER), self.preferences.text(settings.SIGN_IN_FILE))
 
     def _change_folder(self) -> None:
         self.composer.choose_folder()

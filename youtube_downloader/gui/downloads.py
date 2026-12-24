@@ -16,6 +16,8 @@ from ..core.models import AnyRequest, DownloadMode, DownloadResult, PlaylistDown
 from .tasks import Task
 
 MOST_AT_ONCE = 6
+# Text and pictures are saved the way they come; the rest passes through FFmpeg.
+_WITHOUT_FFMPEG = {DownloadMode.SUBTITLES.value, DownloadMode.PHOTOS.value}
 
 
 @dataclass
@@ -29,6 +31,8 @@ class Job:
     eta: str = ""
     # The site could not go on where an earlier try stopped.
     restarted: bool = False
+    # It cannot start before FFmpeg is installed.
+    held: bool = False
     task: Task | None = None
 
     @property
@@ -45,6 +49,8 @@ class Downloads(QObject):
     changed = Signal(object)
     removed = Signal(str)
     counts_changed = Signal()
+    # A download has to wait for FFmpeg.
+    held = Signal()
     # Nothing is running or waiting any more.
     idle = Signal()
 
@@ -53,6 +59,7 @@ class Downloads(QObject):
         self._engine = engine
         self._store = store
         self._at_once = at_once
+        self._holding = False
         self.jobs: dict[str, Job] = {record.id: Job(record) for record in store.records}
         self._closing = False
         # Tasks that were told to stop.  Their cards say so at once; the work
@@ -98,6 +105,12 @@ class Downloads(QObject):
         self._at_once = max(1, min(MOST_AT_ONCE, count))
         self._start_waiting()
 
+    def hold(self, holding: bool) -> None:
+        """While FFmpeg is missing, what needs it waits instead of failing."""
+
+        self._holding = holding
+        self._start_waiting()
+
     def add(self, request: AnyRequest) -> Job:
         twin = self.twin_of(request)
         if twin is not None:
@@ -125,6 +138,7 @@ class Downloads(QObject):
         record = job.record
         job.request = history.request_from(record)
         record.reason = record.action = record.finished = ""
+        job.held = False
         record.items = [item for item in record.items if item.get("state") == history.SAVED_ITEM and item.get("path") and Path(item["path"]).exists()]
         if not any(Path(folder).is_dir() for folder in record.pieces) and not record.files:
             record.percent, record.done, record.size = 0.0, 0, 0
@@ -178,8 +192,18 @@ class Downloads(QObject):
         if self._closing:
             return
         waiting = [job for job in self.jobs.values() if job.state == QUEUED and job.task is None]
-        for job in waiting[: max(0, self._at_once - len(self.running))]:
+        changed = [job for job in waiting if job.held != self._must_wait(job)]
+        for job in changed:
+            job.held = not job.held
+            self._changed(job, save=False)
+        ready = [job for job in waiting if not job.held]
+        for job in ready[: max(0, self._at_once - len(self.running))]:
             self._start(job)
+        if any(job.held for job in changed):
+            self.held.emit()
+
+    def _must_wait(self, job: Job) -> bool:
+        return self._holding and job.record.request.get("media", job.record.mode) not in _WITHOUT_FFMPEG
 
     def _start(self, job: Job) -> None:
         request = job.request or history.request_from(job.record)

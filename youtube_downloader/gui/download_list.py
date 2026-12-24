@@ -9,11 +9,12 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from ..core import history
-from ..core.errors import ACTION_INSTALL_FFMPEG, ACTION_RETRY, ACTION_SIGN_IN, ACTION_UPDATE_ENGINE
+from ..core.errors import ACTION_INSTALL_FFMPEG, ACTION_RETRY, ACTION_UPDATE_ENGINE
 from ..core.history import CANCELLED, COMPLETE, FAILED, INTERRUPTED, PARTIAL, PAUSED, QUEUED, RUNNING, Record
 from ..core.models import format_duration, format_size
 from . import pictures
 from .downloads import Downloads, Job
+from .first_start import FirstSteps
 from .style import L, M, S, XS
 from .themes import Colours
 from .widgets import Button, ElidedLabel, IconButton, Menu, ProgressLine, RowList, Themed, Thumbnail, apply_colours, label, set_role
@@ -22,9 +23,7 @@ PAGE = 40
 # Downloads that save several files, one after another.
 _SEVERAL = {"playlist", "photos"}
 MODE_ICONS = {"video": "video", "audio": "audio", "photos": "photos", "thumbnail": "thumbnail", "subtitles": "subtitles", "playlist": "playlist"}
-_FIXES = {
-    ACTION_RETRY: "Try again", ACTION_SIGN_IN: "Use my login", ACTION_UPDATE_ENGINE: "Update and try again", ACTION_INSTALL_FFMPEG: "Install FFmpeg",
-}
+_FIXES = {ACTION_RETRY: "Try again", ACTION_UPDATE_ENGINE: "Update and try again", ACTION_INSTALL_FFMPEG: "Install FFmpeg"}
 
 FILTERS: dict[str, tuple[str, frozenset[str]]] = {
     "all": ("All downloads", frozenset()),
@@ -68,7 +67,7 @@ def status_text(job: Job) -> str:
         message = "" if job.message == "Downloading" and record.percent else job.message
         return " \u00b7 ".join(part for part in (*where, message, *progress_text(record), job.speed, job.eta, again) if part)
     if job.state == QUEUED:
-        return " \u00b7 ".join([*where, "Waiting", *progress_text(record)])
+        return " \u00b7 ".join([*where, "Waiting for FFmpeg" if job.held else "Waiting", *progress_text(record)])
     if job.state in {PAUSED, INTERRUPTED}:
         saved = f"{len(record.files)} of {record.total} saved" if record.mode in _SEVERAL and record.total > 1 else ""
         return " \u00b7 ".join(part for part in (*where, "Paused" if job.state == PAUSED else "Stopped when ClipDock closed", saved, *progress_text(record)) if part)
@@ -235,10 +234,12 @@ class DownloadList(QWidget):
         self._column = QVBoxLayout()
         self._column.setSpacing(S)
         layout.addLayout(self._column)
-        self.empty = label("", "muted")
+        self.empty = label("Nothing here.", "muted")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty.setContentsMargins(0, L * 2, 0, L * 2)
         layout.addWidget(self.empty)
+        self.steps = FirstSteps()
+        layout.addWidget(self.steps)
         self.older = Button("Show older downloads", "quiet", action=self._show_older)
         layout.addWidget(self.older, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(1)
@@ -279,16 +280,16 @@ class DownloadList(QWidget):
             if self._column.indexOf(card) != position:
                 self._column.insertWidget(position, card)
         self.older.setVisible(len(wanted) > len(shown))
-        self.empty.setText("Paste a link above to save your first video." if not self._downloads.jobs else "Nothing here.")
         self.clear.setVisible(any(job.state in {COMPLETE, CANCELLED} for job in shown))
         self._sync_empty()
 
     def _sync_empty(self) -> None:
-        """An empty list has nothing to add while a link's card is open."""
+        """The first time, it explains itself.  It has nothing to add while a link's card is open."""
 
-        quiet = self._beside_card and self._filter == "all" and not self._downloads.jobs
-        self.heading.setVisible(not quiet)
-        self.empty.setVisible(not self.cards and not quiet)
+        first_time = self._filter == "all" and not self._downloads.jobs
+        self.heading.setVisible(not first_time)
+        self.empty.setVisible(not self.cards and not first_time)
+        self.steps.setVisible(first_time and not self._beside_card)
 
     def set_beside_card(self, beside: bool) -> None:
         self._beside_card = beside

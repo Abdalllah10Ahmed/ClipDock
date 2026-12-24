@@ -82,6 +82,8 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
     instead: dict[str, str] = {}
     # Addresses that lead to another one.
     moved: dict[str, str] = {}
+    # Addresses whose connection breaks after so many bytes, and how many times.
+    cuts: dict[str, list[int]] = {}
     delay = 0.0
     served: list[str] = []
     # Bytes sent of every file.
@@ -138,6 +140,10 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         if asked:
             self.send_header("Content-Range", f"bytes {start}-{end - 1}/{len(content)}")
         self.end_headers()
+        cut = self.cuts.get(path)
+        if cut and cut[1] > 0:
+            cut[1] -= 1
+            end, self.close_connection = min(end, start + cut[0]), True
         try:
             for place in range(start, end, 32768):
                 self.wfile.write(content[place : min(end, place + 32768)])
@@ -223,6 +229,21 @@ class SiteIE(InfoExtractor):
         }
 
 
+def serve(case: unittest.TestCase, folder: Path) -> str:
+    """Put a folder on a small website until the test ends.  Gives its address."""
+
+    _Handler.refusals, _Handler.instead, _Handler.moved, _Handler.cuts, _Handler.served, _Handler.sent, _Handler.delay = {}, {}, {}, {}, [], Counter(), 0.0
+    _Handler.parts, _Handler.slice_time, _Handler.browsers_only, _Handler.refusal_text = True, 0.0, False, "Refused"
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: _Handler(*args, directory=str(folder)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    case.addCleanup(server.server_close)
+    case.addCleanup(server.shutdown)
+    return f"http://127.0.0.1:{server.server_port}"
+
+
+SITE = _Handler
+
+
 @unittest.skipIf(FFMPEG is None, "needs FFmpeg; run scripts/setup.ps1")
 class SiteTestCase(unittest.TestCase):
     """Runs each test against the local site with a folder of its own."""
@@ -238,14 +259,8 @@ class SiteTestCase(unittest.TestCase):
         source = media_folder()
         for code in ("de", "en", "fr"):
             (source / f"{code}.vtt").write_text(VTT, encoding="utf-8")
-        _Handler.refusals, _Handler.instead, _Handler.moved, _Handler.served, _Handler.sent, _Handler.delay = {}, {}, {}, [], Counter(), 0.0
-        _Handler.parts, _Handler.slice_time, _Handler.browsers_only, _Handler.refusal_text = True, 0.0, False, "Refused"
-        self.site = _Handler
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: _Handler(*args, directory=str(source)))
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        SiteIE.base, SiteIE.reads, SiteIE.titles = f"http://127.0.0.1:{server.server_port}", [], {}
+        self.site = SITE
+        SiteIE.base, SiteIE.reads, SiteIE.titles = serve(self, source), [], {}
 
         real = ytdlp.load()
 

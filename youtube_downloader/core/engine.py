@@ -17,7 +17,6 @@ from collections import Counter, OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from io import StringIO
 from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import unquote, urlsplit
@@ -28,7 +27,7 @@ from .errors import ACTION_NONE, AppError, CancelledError, DownloadFailure, Extr
 from .logging_setup import SafeYtDlpLogger, get_logger
 from .models import (
     AUDIO_BITRATES, MAX_SUBTITLE_LANGUAGES, AnyRequest, CancelCheck, DownloadMode, DownloadRequest, DownloadResult, ItemUpdate, LinkDownloadRequest, Photo, PhotoFormat,
-    PlaylistDownloadRequest, PlaylistDownloadResult, PlaylistInfo, PlaylistMedia, PlaylistQuality, ProgressCallback, SiteAccess, SubtitleSource, Trim, VideoInfo,
+    PlaylistDownloadRequest, PlaylistDownloadResult, PlaylistInfo, PlaylistMedia, PlaylistQuality, ProgressCallback, SubtitleSource, Trim, VideoInfo,
 )
 from .progress import ALMOST, HelperWatch, Meter, ProgressRelay, step_hook
 from .settings import default_settings_directory
@@ -47,7 +46,6 @@ _RETRY_CODES = frozenset({"network_failure", "site_down", "rate_limited", "downl
 # make sense of is often one made for robots, and Wikipedia tells those that they
 # ask too often.
 _BLOCKED_CODES = frozenset({"refused", "network_failure", "verification_required", "extractor_changed", "rate_limited"})
-_SIGN_IN_CODES = frozenset({"login_required", "age_restricted", "verification_required", "private", "premium"})
 # Failures after which the page itself is read, without yt-dlp's own rules for
 # the site.  "not_found" is among them because an address yt-dlp worked out can
 # be gone while the page is fine; a site that says "removed" is believed.
@@ -58,6 +56,8 @@ _MEDIA_CODES = frozenset({"extractor_changed", "site_down", "download_failed", "
 _OUT_OF_DATE_CODES = frozenset({"unexpected", "extractor_changed", "download_failed", "unsupported_url", "refused", "verification_required"})
 # Answers that solving YouTube's challenge would not change.
 _FINAL_CODES = frozenset({"private", "age_restricted", "region_locked", "premium", "live_event", "copyright", "unavailable", "not_found", "rate_limited", "network_failure"})
+# Answers after which YouTube need not be asked again without the challenge.
+_CLOSED_CODES = _FINAL_CODES | {"login_required", "verification_required"}
 # When these hit several videos in a row the site has stopped answering, and
 # asking for the next two hundred would only make it worse.
 _STOP_CODES = frozenset({"rate_limited", "verification_required", "network_failure", "site_down"})
@@ -171,12 +171,10 @@ class Engine:
         ffmpeg_path: Path | None = None,
         logger: logging.Logger | None = None,
         ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
-        access: Callable[[], SiteAccess] = SiteAccess,
     ) -> None:
         self._ffmpeg_path = ffmpeg_path
         self._logger = logger or get_logger()
         self._ydl_factory = ydl_factory
-        self._access = access
         self._recent = _Recent()
         # What each site needed before it answered.
         self._ways: dict[str, tuple[str, ...]] = {}
@@ -214,17 +212,6 @@ class Engine:
         }
         if "impersonate" in via:
             options["impersonate"] = ytdlp.load().ImpersonateTarget("chrome")
-        if "sign_in" in via:
-            access = self._access()
-            if access.browser:
-                options["cookiesfrombrowser"] = (access.browser,)
-            if access.cookie_file:
-                try:
-                    # Given as text because yt-dlp writes back to a file it is
-                    # handed, and this one belongs to the user.
-                    options["cookiefile"] = StringIO(Path(access.cookie_file).read_text(encoding="utf-8"))
-                except (OSError, UnicodeDecodeError) as error:
-                    raise StorageError("The cookies file chosen in Settings could not be read.") from error
         return options
 
     # ---------------------------------------------------------------- reading
@@ -367,7 +354,7 @@ class Engine:
                 # Without the answer to its challenge there is one small file at most.
                 solved = raw.get("entries") is not None or len({formats.height_of(stream) for stream in raw.get("formats") or []}) > 2
             except AppError as error:
-                if error.code in _FINAL_CODES | _SIGN_IN_CODES:
+                if error.code in _CLOSED_CODES:
                     raise
                 solved = False
             if not solved:
@@ -417,8 +404,6 @@ class Engine:
 
         if "quick" in via and code not in _FINAL_CODES:
             return tuple(item for item in via if item != "quick")
-        if code in _SIGN_IN_CODES and "sign_in" not in via and self._access().configured:
-            return (*via, "sign_in")
         if code in _BLOCKED_CODES and "impersonate" not in via:
             return (*via, "impersonate")
         # A page that asks for an account shows visitors a teaser at best, so it
@@ -832,7 +817,7 @@ class Engine:
                     info, read_again = replace(info, via=fresh.via), True
                     key = (*key[:2], info.rough)
                     raw = self._recent.take(key, however_old=True) or {}
-                staging.keep(work, url=key[0], entry=info.entry_index, format=str(plan.options.get("format") or ""), via=info.via, raw=None if "sign_in" in info.via else raw)
+                staging.keep(work, url=key[0], entry=info.entry_index, format=str(plan.options.get("format") or ""), via=info.via, raw=raw)
                 options = {**self._saving_options(replace(request, info=info), plan, work, relay, meter), **extra}
                 result = self._transfer(raw, plan, options, relay, meter, trim, sound_only=request.mode is DownloadMode.AUDIO, labels=self._labels(request))
                 relay.check_cancelled()

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QL
 
 from ..core import settings
 from ..core.engine import Engine
-from ..core.errors import ACTION_NONE, ACTION_RETRY, ACTION_SIGN_IN, ACTION_UPDATE_ENGINE, AppError, CancelledError
+from ..core.errors import ACTION_NONE, ACTION_RETRY, ACTION_UPDATE_ENGINE, AppError, CancelledError
 from ..core.formats import nearest_quality
 from ..core.links import find_links, guess
 from ..core.models import (
@@ -32,7 +32,7 @@ MODES = (
     (DownloadMode.SUBTITLES, "subtitles", "Subtitles"), (DownloadMode.PLAYLIST, "playlist", "Playlist"), (DownloadMode.QUEUE, "queue", "Batch"),
 )
 SINGLE_MODES = {DownloadMode.VIDEO, DownloadMode.AUDIO, DownloadMode.PHOTOS, DownloadMode.THUMBNAIL, DownloadMode.SUBTITLES}
-_FIX_LABELS = {ACTION_RETRY: "Try again", ACTION_SIGN_IN: "Use my login", ACTION_UPDATE_ENGINE: "Update and try again"}
+_FIX_LABELS = {ACTION_RETRY: "Try again", ACTION_UPDATE_ENGINE: "Update and try again"}
 _HINTS = {
     DownloadMode.PLAYLIST: "Paste a link to a playlist, channel or album.",
     DownloadMode.QUEUE: "Paste several links, one per line. Each becomes its own download.",

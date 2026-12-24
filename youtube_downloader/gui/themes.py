@@ -35,8 +35,14 @@ class Colours:
     popup: str
     # The other end, where the accent runs from one colour into another.
     accent_to: str = ""
+    # The accent for icons, where a thin line in it would be hard to see.
+    accent_line: str = ""
     # How round buttons and fields are.
     radius: int = 8
+
+    @property
+    def mark(self) -> str:
+        return self.accent_line or self.accent
 
     @property
     def hover(self) -> str:
@@ -152,7 +158,7 @@ _LIGHT = Theme("light", False, Colours(
 ))
 _DARK = Theme("dark", True, Colours(
     base="#17191d", panel="#1d2025", card="#24282f", field="#2d323a", line="#31363f", text="#e8eaee", muted="#a4abb8", accent="#4260cf", on_accent="#ffffff",
-    selected="#2a2e36", danger="#ff9c93", success="#7fd3a2", popup="#262a31",
+    selected="#2a2e36", danger="#ff9c93", success="#7fd3a2", popup="#262a31", accent_line="#7c93f0",
 ))
 # Pure black, and white where other themes have a colour.
 _MIDNIGHT = Theme("midnight", True, Colours(
@@ -178,7 +184,7 @@ _GLASS_LIGHT = Theme("glass-light", False, Colours(
 ), ACRYLIC, card_radius=20)
 _GLASS_DARK = Theme("glass-dark", True, Colours(
     base="#10131880", panel="#171b22a8", card="#ffffff14", field="#ffffff1f", line="#ffffff33", text="#f6f8fb", muted="#ccd2dc", accent="#8cc8ff", on_accent="#06203a",
-    selected="#ffffff22", danger="#ffb3ac", success="#a0e6bd", popup="#23272f", radius=17,
+    selected="#ffffff22", danger="#ffb3ac", success="#a0e6bd", popup="#23272f", accent_line="#a8d6ff", radius=17,
 ), ACRYLIC, card_radius=20)
 # Peach, pink and lilac, like the sky before the sun is up.
 _DAWN = Theme("dawn", False, Colours(
@@ -230,7 +236,20 @@ def with_accent(theme: Theme, accent: QColor) -> Theme:
         if light >= 4.5 or dark >= 9:
             break
         shade = shade.darker(104)
-    return replace(theme, colours=replace(theme.colours, accent=shade.name(), on_accent="#ffffff" if light >= 4.5 else "#000000"))
+    return replace(theme, colours=replace(theme.colours, accent=shade.name(), on_accent="#ffffff" if light >= 4.5 else "#000000", accent_line=_visible(shade, colour(theme.colours.selected)).name()))
+
+
+def _visible(ink: QColor, ground: QColor) -> QColor:
+    """The same colour, moved away from the ground until an icon in it stands out."""
+
+    below = luminance(ground) + 0.05
+    goal = 255 if below < 0.2 else 0
+    for _ in range(60):
+        above = luminance(ink) + 0.05
+        if max(above, below) / min(above, below) >= 4:
+            break
+        ink = QColor(*(round(part + (goal - part) * 0.06) for part in (ink.red(), ink.green(), ink.blue())))
+    return ink
 
 
 def stored_choice(value: str) -> str:
