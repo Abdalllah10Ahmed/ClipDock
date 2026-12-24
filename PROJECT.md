@@ -69,7 +69,7 @@ In PowerShell, in the project folder:
 
 Running it from the source uses the same settings and list of downloads as the installed ClipDock. To keep them apart, set `LOCALAPPDATA` to another folder first. The tests do that by themselves.
 
-A test may only use files that are in Git, and may not expect a generated video to have an exact size: every computer encodes it a little differently. Before pushing, run them in a fresh clone with `vendor` copied in. The pictures `assets\app-*.png`, for example, are made by a build and are missing there.
+A test may only use files that are in Git, and may not expect a generated video to have an exact size: every computer encodes it a little differently. Before pushing, run them in a fresh clone with `vendor` copied in. The pictures `assets\app-*.png`, for example, are made by a build and are missing there. It may not count on being quick either: GitHub's computers are slower, and what passes here by luck fails there now and then.
 
 ## What has been decided
 
