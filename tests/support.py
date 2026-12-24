@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import atexit
 import http.server
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -47,6 +49,7 @@ def media_folder() -> Path:
     """A few seconds of generated video and sound, made once per run."""
 
     folder = Path(tempfile.mkdtemp(prefix="clipdock-media-"))
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
     picture = ["-f", "lavfi", "-i", "testsrc=duration=6:size=320x180:rate=10"]
     sound = ["-f", "lavfi", "-i", "sine=frequency=440:duration=6"]
     ffmpeg(*picture, *sound, "-c:v", "libx264", "-g", "50", "-c:a", "aac", "-shortest", str(folder / "full.mp4"))
