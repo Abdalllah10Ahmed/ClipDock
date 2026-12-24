@@ -1,0 +1,39 @@
+name: Download count
+
+# Counts how often ClipDock was downloaded and puts the number, as a picture for the README,
+# in the branch "badges". That branch holds nothing else, and nobody else writes to it.
+
+on:
+  schedule:
+    - cron: "23 * * * *" # once an hour, but not on the hour, when GitHub is busiest
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  count:
+    name: Count the downloads
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Count them and draw the number
+        run: python3 tools/count_downloads.py downloads.svg
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      # Always a single commit without a past, so that the branch never grows.
+      - name: Publish the picture if the number changed
+        run: |
+          picture=$(git hash-object -w downloads.svg)
+          tree=$(printf '100644 blob %s\tdownloads.svg\n' "$picture" | git mktree)
+          if git fetch --quiet --depth=1 origin badges && [ "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$tree" ]; then
+            echo "The number is the same as before."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          commit=$(git commit-tree "$tree" -m "The number of downloads, for the README")
+          git push --force origin "$commit:refs/heads/badges"

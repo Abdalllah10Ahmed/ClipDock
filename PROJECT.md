@@ -21,7 +21,7 @@ A free Windows app: paste a link, get the file. It saves videos, music, photos, 
 *Written on 24 December 2026. Change this part whenever it stops being true.*
 
 - **The latest release is 0.6.0,** published on 24 December 2026. It is a rewrite of the window and the engine; [dev/CHANGELOG.md](dev/CHANGELOG.md) lists what is in it. The release before it was 0.5.3.
-- **`main` is what was released.** Nothing is half done, so the next version starts from here.
+- **`main` is what was released,** plus the count of downloads for the README. Nothing is half done, so the next version starts from here.
 - **What to do next is open.** The ideas are under "What has been decided". The next thing to need attention is probably a site that changed, see "Known limits".
 
 Checked for 0.6.0: all tests, on the owner's PC, in a fresh copy of the project and on GitHub; updating from 0.5.3 while the old version was open; a real download with the finished program; and 136 links to real sites, of which 134 worked ([docs/SITES.md](docs/SITES.md)).
@@ -45,15 +45,18 @@ Not checked: the blur of the Glass theme on a real screen, the browser button in
 | `youtube_downloader/core` | Links, sites, downloads, files. Never imports Qt |
 | `youtube_downloader/gui` | The window |
 | `tests` | The tests, a small website they run against, and `sites.json` with real links |
-| `tools` | Try real sites, fetch FFmpeg and QuickJS, draw the icon |
+| `tools` | Try real sites, fetch FFmpeg and QuickJS, draw the icon, count the downloads |
 | `scripts` | Set up, run, build, and the installer |
 | `browser` | The page and the extension for the browser button |
 | `docs` | Pictures for the README, and the list of sites that work |
 | `dev` | How it works, what changed, licences of the parts it uses |
 | `assets` | The icon |
+| `.github/workflows` | What GitHub does by itself: the tests after every push (`ci.yml`), and the count of downloads once an hour (`downloads.yml`) |
 | `app.py` | Starts the program |
 
 These are on the owner's PC and not in Git: `.venv` (Python packages), `vendor` (FFmpeg and QuickJS), `dist` (the finished program) and `build` (scratch, can be deleted at any time).
+
+On GitHub there is a second branch, `badges`. It holds one picture, the number of downloads in the README. `downloads.yml` makes it, so leave the branch alone. The badge of shields.io did this before, but it said "invalid" whenever GitHub turned shields.io down. After 60 days without any change to the project GitHub pauses the count, and the number stands still; "Enable workflow" on the Actions page starts it again.
 
 ## Work on it
 
