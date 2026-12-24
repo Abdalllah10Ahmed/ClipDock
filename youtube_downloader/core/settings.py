@@ -30,6 +30,9 @@ SKIPPED_APP_VERSION = "update_skip_version"
 AUTO_UPDATE_ENGINE = "engine_auto_update"
 LAST_QUALITY = "last_quality"
 LAST_BITRATE = "last_bitrate"
+PHOTO_FORMAT = "photo_format"
+PHOTO_SIDE = "photo_side"
+PHOTO_FOLDER = "photo_folder"
 
 
 def default_settings_directory() -> Path:

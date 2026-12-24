@@ -86,6 +86,7 @@ def stylesheet(colours: Colours) -> str:
     QMenu::item:disabled {{ color: {c['muted']}; }}
     QMenu::separator {{ height: 1px; background: {c['line']}; margin: {XS}px {S}px; }}
 
+    QListWidget[role="photos"] {{ background: transparent; border: none; outline: none; padding: 0; }}
     QTreeWidget {{ background: {c['field']}; border: none; border-radius: {RADIUS}px; outline: none; padding: {XS}px; }}
     QTreeWidget::item {{ min-height: 30px; border-radius: 6px; }}
     QTreeWidget::indicator {{ width: 16px; height: 16px; border: none; background: transparent; }}

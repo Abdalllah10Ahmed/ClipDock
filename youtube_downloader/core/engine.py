@@ -20,13 +20,14 @@ from dataclasses import dataclass, replace
 from io import StringIO
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import unquote, urlsplit
 
-from . import clips, formats, links, measure, network, pages, staging, ytdlp
+from . import clips, formats, links, measure, network, pages, photos, staging, ytdlp
 from .binaries import find_quickjs, require_ffmpeg
 from .errors import ACTION_NONE, AppError, CancelledError, DownloadFailure, ExtractionError, StorageError, UnsupportedContentError, failure, friendly_error, safe_log_error
 from .logging_setup import SafeYtDlpLogger, get_logger
 from .models import (
-    AUDIO_BITRATES, MAX_SUBTITLE_LANGUAGES, AnyRequest, CancelCheck, DownloadMode, DownloadRequest, DownloadResult, ItemUpdate, LinkDownloadRequest,
+    AUDIO_BITRATES, MAX_SUBTITLE_LANGUAGES, AnyRequest, CancelCheck, DownloadMode, DownloadRequest, DownloadResult, ItemUpdate, LinkDownloadRequest, Photo, PhotoFormat,
     PlaylistDownloadRequest, PlaylistDownloadResult, PlaylistInfo, PlaylistMedia, PlaylistQuality, ProgressCallback, SiteAccess, SubtitleSource, Trim, VideoInfo,
 )
 from .progress import ALMOST, HelperWatch, Meter, ProgressRelay, step_hook
@@ -43,13 +44,16 @@ FIRST_TIMEOUT, TIMEOUT = 8, 20
 READ_BUDGET = 45.0
 _RETRY_CODES = frozenset({"network_failure", "site_down", "rate_limited", "download_failed"})
 # Failures that can mean "you do not look like a browser".  A page yt-dlp cannot
-# make sense of is often one made for robots.
-_BLOCKED_CODES = frozenset({"refused", "network_failure", "verification_required", "extractor_changed"})
+# make sense of is often one made for robots, and Wikipedia tells those that they
+# ask too often.
+_BLOCKED_CODES = frozenset({"refused", "network_failure", "verification_required", "extractor_changed", "rate_limited"})
 _SIGN_IN_CODES = frozenset({"login_required", "age_restricted", "verification_required", "private", "premium"})
 # Failures after which the page itself is read, without yt-dlp's own rules for
 # the site.  "not_found" is among them because an address yt-dlp worked out can
 # be gone while the page is fine; a site that says "removed" is believed.
 _PAGE_CODES = frozenset({"unsupported_url", "extractor_changed", "refused", "verification_required", "not_found", "download_failed", "no_media", "format_unavailable", "site_down"})
+# Failures that say more about the way a site was read than about the link.
+_OUT_OF_DATE_CODES = frozenset({"unexpected", "extractor_changed", "download_failed", "unsupported_url", "refused", "verification_required"})
 # Answers that solving YouTube's challenge would not change.
 _FINAL_CODES = frozenset({"private", "age_restricted", "region_locked", "premium", "live_event", "copyright", "unavailable", "not_found", "rate_limited", "network_failure"})
 # When these hit several videos in a row the site has stopped answering, and
@@ -75,6 +79,8 @@ _CLOSED_TITLES = {"[Private video]": "Private video", "[Deleted video]": "Delete
 _CLOSED_AVAILABILITY = {"private": "Private video", "needs_auth": "Needs an account", "premium_only": "For paying subscribers", "subscriber_only": "For channel members"}
 _BROWSER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
+# Every look costs a few kilobytes.  The rest is looked at when it is saved.
+MOST_LOOKED_AT = 60
 
 
 def detect_js_runtimes() -> dict[str, dict[str, str]]:
@@ -242,7 +248,10 @@ class Engine:
     def lacks_sizes(info: VideoInfo) -> bool:
         """Whether a closer look would tell more."""
 
-        return info.rough or not info.duration and bool(info.qualities or info.audio_available) or any(not (quality.exact_size and quality.estimated_size_bytes) for quality in info.qualities)
+        return (
+            info.rough or not info.duration and bool(info.qualities or info.audio_available)
+            or any(not (quality.exact_size and quality.estimated_size_bytes) for quality in info.qualities) or any(not photo.extension for photo in info.photos)
+        )
 
     def complete(self, info: VideoInfo, *, cancel_check: CancelCheck | None = None) -> VideoInfo:
         """The same video with what a first quick look leaves out: real sizes."""
@@ -277,9 +286,16 @@ class Engine:
     def _measured(self, info: VideoInfo, relay: ProgressRelay) -> VideoInfo:
         """Ask the servers for the sizes that the site left out."""
 
+        if self._ydl_factory is not None:
+            return info
+        if info.photos:
+            with self._new_ydl({**self._options(relay, info.via), "socket_timeout": FIRST_TIMEOUT}) as ydl:
+                first = photos.look_at_all(info.photos[:MOST_LOOKED_AT], _sender(ytdlp.load(), ydl), info.normalized_url)
+            relay.check_cancelled()
+            info = replace(info, photos=(*first, *info.photos[MOST_LOOKED_AT:]))
         key = (info.normalized_url, info.entry_index, info.rough)
         raw = self._recent.take(key, however_old=True)
-        if raw is None or self._ydl_factory is not None:
+        if raw is None or not (info.qualities or info.audio_available):
             return info
         with self._new_ydl({**self._options(relay, info.via), "socket_timeout": FIRST_TIMEOUT}) as ydl:
             send = _sender(ytdlp.load(), ydl)
@@ -298,7 +314,7 @@ class Engine:
                     raw["duration"], found = length, True
         if not found:
             return info
-        return replace(self._describe_video(raw, info.normalized_url, info.via, info.entry_index), playlist_url=info.playlist_url)
+        return replace(self._describe_video(raw, info.normalized_url, info.via, info.entry_index), playlist_url=info.playlist_url, photos=info.photos)
 
     def _length_of(self, address: str, headers: dict[str, str], send: measure.Send, relay: ProgressRelay) -> float | None:
         try:
@@ -331,12 +347,14 @@ class Engine:
             look.set_exception(friendly_error(error))
 
     def _inspect(self, url: str, relay: ProgressRelay, entry: int = 0, *, closely: bool = False) -> VideoInfo | PlaylistInfo:
+        if links.is_short(url) and self._ydl_factory is None:
+            url = self._where_it_leads(url, relay)
         guess = links.guess(url)
         if guess.blocked:
             raise UnsupportedContentError(guess.blocked, code="not_possible")
-        if guess.mode is DownloadMode.THUMBNAIL:
-            name = Path(url.split("?", 1)[0]).stem or "Image"
-            return VideoInfo(video_id=name, title=name, thumbnail_url=url, normalized_url=url, site=guess.site)
+        if links.is_picture(url) and (picture := self._picture_at(url, relay)):
+            name = Path(unquote(urlsplit(url).path)).stem or "Photo"
+            return VideoInfo(video_id=name, title=name, thumbnail_url=url, normalized_url=url, site=guess.site, photos=(picture,))
         address = links.reading_url(url)
         if not (closely and _is_youtube(url)):
             raw, via = self._read(address, relay, entry)
@@ -357,6 +375,40 @@ class Engine:
             info = replace(info, playlist_url=guess.playlist_url)
         return info
 
+    def _where_it_leads(self, url: str, relay: ProgressRelay) -> str:
+        """The address behind a short link, so that it is read as what it is."""
+
+        # TikTok sends phones to its app and link previews to the page.
+        agent = "facebookexternalhit/1.1" if "tiktok.com" in url else "curl/8.17.0"
+        try:
+            with self._new_ydl({**self._options(relay), "socket_timeout": FIRST_TIMEOUT}) as ydl:
+                answer = ydl.urlopen(ytdlp.load().Request(url, method="HEAD", headers={"User-Agent": agent}))
+                answer.close()
+            moved = normalize_media_url(answer.url)
+        except Exception as error:
+            relay.check_cancelled()
+            mapped = friendly_error(error)
+            if mapped.code == "not_found":
+                raise mapped from error
+            # The site behind it may answer to a more thorough try.
+            self._logger.info("short_link_kept reason=%s", mapped.code)
+            return url
+        if not links.is_short(moved) and urlsplit(moved).path in {"", "/"}:
+            # An old short link leads to the front page.
+            raise failure("not_found")
+        return moved
+
+    def _picture_at(self, url: str, relay: ProgressRelay) -> Photo | None:
+        """The picture an address leads straight to, unless it is a page after all."""
+
+        for via in ((), ("impersonate",)):
+            with self._new_ydl({**self._options(relay, via), "socket_timeout": FIRST_TIMEOUT}) as ydl:
+                photo = photos.look(Photo(url), _sender(ytdlp.load(), ydl))
+            relay.check_cancelled()
+            if photo.extension:
+                return photo
+        return None
+
     def _another_way(self, url: str, code: str, via: tuple[str, ...]) -> tuple[str, ...] | None:
         """A different approach for a site that refused the last one."""
 
@@ -368,14 +420,15 @@ class Engine:
             return (*via, "impersonate")
         # A page that asks for an account shows visitors a teaser at best, so it
         # is only read where there is a known way to the real thing.
-        if "page" not in via and (code in _PAGE_CODES and pages.worth_reading(url) or code == "login_required" and pages.has_route(url)):
+        if "page" not in via and (code in _PAGE_CODES and pages.worth_reading(url) or code in _PAGE_CODES | {"login_required"} and pages.has_route(url)):
             return (*(item for item in via if item != "impersonate"), "impersonate", "page")
         return None
 
     def _read(self, url: str, relay: ProgressRelay, entry: int, *, closely: bool = False) -> tuple[dict[str, Any], tuple[str, ...]]:
         # YouTube's challenge takes seconds to solve and is not needed to list
         # the qualities.  What it hides are the plain files, with their sizes.
-        via: tuple[str, ...] = ("impersonate", "page") if pages.comes_first(url) else ("quick",) if _is_youtube(url) and not closely else ()
+        page_first = page_read = pages.comes_first(url)
+        via: tuple[str, ...] = ("impersonate", "page") if page_first else ("quick",) if _is_youtube(url) and not closely else ()
         first_problem: AppError | None = None
         started = time.monotonic()
         attempt = 0
@@ -384,6 +437,9 @@ class Engine:
             try:
                 options = self._options(relay, via)
                 options.update({"extract_flat": "in_playlist", "playlistend": MAX_PLAYLIST_VIDEOS + 1, "logger": SafeYtDlpLogger(self._logger, _page_counter(relay))})
+                if _keeps_photos(url, via):
+                    # A post without a video is not a failure when it has photos.
+                    options["ignore_no_formats_error"] = True
                 if _is_youtube(url) and "quick" not in via:
                     # The same pictures as lists of small pieces: no stated size,
                     # and a pause loses the pieces that were on their way.
@@ -405,10 +461,15 @@ class Engine:
                 mapped = friendly_error(error)
                 attempt += 1
                 other = self._another_way(url, mapped.code, via)
+                if page_first and mapped.code in _OUT_OF_DATE_CODES:
+                    # ClipDock's own way in may be out of date, and yt-dlp's not.
+                    page_first, other = False, ()
+                elif page_read and other is not None and "page" in other:
+                    other = None
                 if other is not None and (mapped.code != "site_down" or attempt > 1):
                     self._logger.info("read_another_way reason=%s via=%s", mapped.code, ",".join(other))
                     if "page" in other:
-                        first_problem = mapped
+                        first_problem, page_read = mapped, True
                     via, attempt = other, 0
                     continue
                 if mapped.code not in _RETRY_CODES or attempt >= READ_ATTEMPTS or time.monotonic() - started > READ_BUDGET:
@@ -424,14 +485,25 @@ class Engine:
     def _describe(self, raw: dict[str, Any], url: str, via: tuple[str, ...], entry: int = 0) -> VideoInfo | PlaylistInfo:
         if raw.get("_type") not in {"playlist", "multi_video"} and raw.get("entries") is None:
             return self._describe_video(raw, url, via, entry)
-        entries = [item for item in raw.get("entries") or [] if isinstance(item, dict)]
-        if not entries:
+        entries, pictures = [], [*_photos_in(raw)]
+        for item in raw.get("entries") or []:
+            if isinstance(item, dict):
+                stills = () if item.get("formats") else _photos_in(item)
+                pictures += stills
+                # The place in the post stays with a video, whatever is around it.
+                entries.append(None if stills else item)
+        videos_only = [(place, item) for place, item in enumerate(entries, 1) if item is not None]
+        if not videos_only and not pictures:
             raise failure("no_media")
-        if len(entries) == 1 and entries[0].get("formats"):
-            # A post that wraps a single video.
-            return self._describe_video(entries[0], url, via, entry or 1)
+        if not videos_only:
+            about = next((item for item in raw.get("entries") or [] if isinstance(item, dict)), {})
+            return self._describe_video({**about, **{key: raw[key] for key in ("id", "title", "uploader", "channel") if raw.get(key)}, "formats": [], "photos": [photos.to_plain(picture) for picture in pictures]}, url, via, entry)
+        if len(videos_only) == 1 and videos_only[0][1].get("formats"):
+            # A post that wraps a single video, perhaps between photos.
+            place, item = videos_only[0]
+            return replace(self._describe_video(item, url, via, entry or place), photos=tuple(pictures))
         title = _one_line(raw.get("title") or raw.get("uploader") or "Playlist")
-        videos = [video for position, item in enumerate(entries[:MAX_PLAYLIST_VIDEOS], 1) if (video := self._describe_entry(item, url, via, position, title))]
+        videos = [video for position, item in videos_only[:MAX_PLAYLIST_VIDEOS] if (video := self._describe_entry(item, url, via, position, title))]
         if not any(video.selectable for video in videos):
             raise ExtractionError("Nothing in this playlist can be downloaded.", code="empty_playlist", action=ACTION_NONE)
         return PlaylistInfo(
@@ -441,7 +513,8 @@ class Engine:
             normalized_url=url,
             site=links.site_name(url),
             thumbnail_url=formats.largest_thumbnail(raw) or next((video.thumbnail_url for video in videos if video.thumbnail_url), None),
-            truncated=len(entries) > MAX_PLAYLIST_VIDEOS,
+            truncated=len(videos_only) > MAX_PLAYLIST_VIDEOS,
+            photos=tuple(pictures),
         )
 
     def _describe_entry(self, item: dict[str, Any], page: str, via: tuple[str, ...], position: int, listed_in: str) -> VideoInfo | None:
@@ -479,16 +552,17 @@ class Engine:
             # about twice what the file weighs.  No size is better than that.
             qualities = tuple(replace(item, estimated_size_bytes=None, smaller_format_id=None, smaller_size_bytes=None) for item in qualities)
         audio = any(formats.carries_audio(item) for item in streams if isinstance(item, dict) and not formats.is_storyboard(item))
-        thumbnail = formats.largest_thumbnail(raw)
-        if not (qualities or audio or thumbnail):
+        thumbnail, pictures = formats.largest_thumbnail(raw), _photos_in(raw)
+        if not (qualities or audio or pictures or thumbnail and not _keeps_photos(url, via)):
             raise failure("no_media")
         self._recent.put((url, entry, "quick" in via), {key: value for key, value in raw.items() if key not in _CHOSEN} if raw.get("formats") else raw)
         self._ways[url] = via
         return VideoInfo(
             video_id=str(raw.get("id") or raw.get("display_id") or url),
-            title=_tidy_title(raw),
+            title=re.sub(r"^Video by ", "Photo by ", _tidy_title(raw)) if pictures and not qualities else _tidy_title(raw),
             duration=duration,
-            thumbnail_url=thumbnail,
+            thumbnail_url=(pictures[0].preview or pictures[0].url) if pictures and not qualities else thumbnail,
+            photos=pictures,
             qualities=qualities,
             audio_available=audio,
             is_live=bool(raw.get("is_live")),
@@ -523,6 +597,8 @@ class Engine:
         url = normalize_media_url(request.url)
         info, kept = self._continue(request.pieces, url, relay)
         relay.emit("reading", None, "Starting", info=info)
+        if isinstance(info, PlaylistInfo) and request.media is DownloadMode.PHOTOS and info.photos:
+            info = info.album
         if isinstance(info, PlaylistInfo):
             try:
                 media = PlaylistMedia(request.media.value)
@@ -536,7 +612,11 @@ class Engine:
                 ),
                 relay,
             )
-        return self._save_one(self._resolve(request, info, request.media, request.quality), relay, kept)
+        mode = request.media
+        if mode is DownloadMode.VIDEO and not info.qualities and info.photos:
+            # A batch is asked for as videos, but a photo post is still wanted.
+            mode = DownloadMode.PHOTOS
+        return self._save_one(self._resolve(request, info, mode, request.quality), relay, kept)
 
     def _continue(self, pieces: tuple[str, ...], url: str, relay: ProgressRelay, entry: int | None = None, *, whole: bool = False) -> tuple[VideoInfo | PlaylistInfo, staging.Kept | None]:
         """What a link holds, without asking the site if it was written down before."""
@@ -579,7 +659,8 @@ class Engine:
             audio_track_id=getattr(request, "audio_track_id", ""), merge_audio_track=getattr(request, "merge_audio_track", True),
             keep_original_audio=getattr(request, "keep_original_audio", True), preference=request.preference, subtitle_format=request.subtitle_format,
             subtitle_source=request.subtitle_source, subtitle_language=getattr(request, "subtitle_language", ""), embed_cover=request.embed_cover,
-            trim=getattr(request, "trim", None),
+            trim=getattr(request, "trim", None), photo_numbers=getattr(request, "photo_numbers", None), photo_format=getattr(request, "photo_format", PhotoFormat.ORIGINAL),
+            photo_side=getattr(request, "photo_side", 0), photo_folder=getattr(request, "photo_folder", True), saved_photos=getattr(request, "saved_photos", ()),
         )
 
     def _plan(self, request: DownloadRequest) -> _Plan:
@@ -657,6 +738,8 @@ class Engine:
         output_dir = _usable_folder(request.output_dir)
         if request.mode is DownloadMode.THUMBNAIL:
             return self._save_image(request, output_dir, relay)
+        if request.mode is DownloadMode.PHOTOS:
+            return self._save_photos(request, output_dir, relay)
         if request.info.rough and request.mode is not DownloadMode.SUBTITLES and kept is None:
             request = self._with_sizes(request, relay)
         info, plan = request.info, self._plan(request)
@@ -898,6 +981,110 @@ class Engine:
         relay.emit("completed", 100.0, "Saved", force=True)
         return PlaylistDownloadResult(tuple(paths), total, tuple(failures), lower, media)
 
+    # ----------------------------------------------------------------- photos
+
+    def _save_photos(self, request: DownloadRequest, output_dir: Path, relay: ProgressRelay) -> DownloadResult:
+        """Save the chosen pictures of a post, at the largest size there is."""
+
+        info = request.info
+        wanted = [number for number in (range(len(info.photos)) if request.photo_numbers is None else request.photo_numbers) if 0 <= number < len(info.photos)]
+        if not wanted:
+            raise UnsupportedContentError("There are no photos here.", code="no_media")
+        saved = {number: Path(path) for number, path in request.saved_photos if number in wanted and Path(path).is_file()}
+        name = self._file_name(info)
+        folder = output_dir
+        if len(wanted) > 1 and request.photo_folder:
+            folder = next(iter(saved.values())).parent if saved else _own_folder(output_dir, name, info.video_id)
+        work = staging.work_folder(output_dir, info.site, info.video_id, "photos", wanted)
+        failures: list[AppError] = []
+        try:
+            try:
+                staging.prepare(work)
+            except OSError as error:
+                raise StorageError("The download folder cannot be written to.") from error
+            relay.emit("starting", None, "Starting", work=str(work))
+            with self._new_ydl(self._options(relay, info.via)) as ydl:
+                send = _sender(ytdlp.load(), ydl)
+                for place, number in enumerate(wanted):
+                    if number in saved:
+                        continue
+                    words = f"Photo {place + 1} of {len(wanted)}" if len(wanted) > 1 else "Downloading"
+                    share = 100 / len(wanted)
+                    part = _PhotoRelay(relay, place * share, share, words)
+                    try:
+                        file = self._fetch_photo(info.photos[number], info.normalized_url, send, work / f"photo-{number}", part)
+                        file = self._convert_photo(file, request, part)
+                    except CancelledError:
+                        raise
+                    except Exception as error:
+                        relay.check_cancelled()
+                        mapped = friendly_error(error)
+                        if mapped.code in {"disk_full", "storage_error", "missing_dependency"}:
+                            raise mapped from error
+                        safe_log_error(self._logger, error, operation="photo")
+                        failures.append(mapped)
+                        continue
+                    stem = f"{name} {place + 1:0{len(str(len(wanted)))}d}" if len(wanted) > 1 else name
+                    target = _free_name(folder, stem, info.video_id, file.suffix)
+                    try:
+                        _move(file, target)
+                    finally:
+                        staging.names.release(target)
+                    saved[number] = target
+                    relay.emit("downloading", min(ALMOST, (place + 1) * share), words, item=ItemUpdate(str(number), target.stem, "saved", target), force=True)
+        finally:
+            staging.discard(work)
+            if folder != output_dir and not saved:
+                staging.remove_if_empty(folder)
+        if not saved:
+            raise failures[0]
+        relay.emit("completed", 100.0, "Saved", force=True)
+        self._logger.info("download_completed mode=photos files=%d", len(saved))
+        paths = tuple(saved[number] for number in wanted if number in saved)
+        warning = f"{len(paths)} of {len(wanted)} photos were saved. {failures[0].message}" if failures else ""
+        return DownloadResult(paths[0], DownloadMode.PHOTOS, paths, warning)
+
+    def _fetch_photo(self, photo: Photo, referer: str, send: photos.Send, target: Path, relay: ProgressRelay) -> Path:
+        """Download one picture, trying its other addresses when one fails."""
+
+        if not photo.extension:
+            photo = photos.look(photo, send, referer)
+        problem: Exception | None = None
+        waits = list(SMALL_RATE_LIMIT_WAITS)
+        for address in (photo.url, *photo.others):
+            for attempt in range(READ_ATTEMPTS):
+                relay.check_cancelled()
+                try:
+                    return _download_picture(send(address, {"Accept": photos.ACCEPT, "Referer": referer}), target, relay)
+                except (CancelledError, StorageError):
+                    raise
+                except Exception as error:
+                    problem, code = error, friendly_error(error).code
+                    if code == "rate_limited" and waits:
+                        relay.emit("waiting", None, "The site asked to slow down, waiting", force=True)
+                        relay.wait(waits.pop(0))
+                    elif code in {"network_failure", "site_down"}:
+                        relay.wait(_backoff(attempt))
+                    else:
+                        break
+        raise problem or DownloadFailure("The photo could not be downloaded.")
+
+    def _convert_photo(self, file: Path, request: DownloadRequest, relay: ProgressRelay) -> Path:
+        """Turn a picture into the format and size that was asked for."""
+
+        wanted = file.suffix if request.photo_format is PhotoFormat.ORIGINAL else f".{request.photo_format.value}"
+        with file.open("rb") as stream:
+            size = photos.dimensions_of(stream.read(1024 * 1024))
+        too_large = bool(request.photo_side and (size is None or max(size) > request.photo_side))
+        if wanted == file.suffix and not too_large:
+            return file
+        if wanted not in {".jpg", ".png", ".webp"}:
+            wanted = ".jpg"
+        relay.emit("processing", None, f"Converting to {wanted[1:].upper()}", force=True)
+        target = file.with_name(f"{file.stem}-converted{wanted}")
+        clips.convert_picture(str(self._ffmpeg_path or require_ffmpeg()), file, target, request.photo_side if too_large else 0, relay)
+        return target
+
     # ----------------------------------------------------------------- images
 
     def _save_image(self, request: DownloadRequest, output_dir: Path, relay: ProgressRelay) -> DownloadResult:
@@ -936,6 +1123,22 @@ class Engine:
             staging.names.release(target)
         relay.emit("completed", 100.0, "Saved", force=True)
         return DownloadResult(target, DownloadMode.THUMBNAIL, (target,))
+
+
+class _PhotoRelay(ProgressRelay):
+    """One photo's progress, as its share of the whole post."""
+
+    def __init__(self, parent: ProgressRelay, start: float, share: float, words: str) -> None:
+        super().__init__(None, None)
+        self._parent, self._start, self._share, self._words = parent, start, share, words
+
+    @property
+    def cancelled(self) -> bool:
+        return self._parent.cancelled
+
+    def emit(self, phase: str, percent: float | None, message: str, *, done: float = 0, size: float = 0, force: bool = False, **_: Any) -> None:
+        words = self._words if message == "Downloading" else f"{self._words}, {message[:1].lower()}{message[1:]}" if self._words != "Downloading" else message
+        self._parent.emit("downloading", min(ALMOST, self._start + self._share * (percent or 0) / 100), words, done=done, size=size, force=force)
 
 
 class _ItemRelay(ProgressRelay):
@@ -1041,6 +1244,78 @@ def _usable_folder(folder: Path) -> Path:
     except OSError as error:
         raise StorageError("The download folder could not be opened. Choose another one.") from error
     return folder
+
+
+def _photos_in(raw: dict[str, Any]) -> tuple[Photo, ...]:
+    """The pictures of a post, next to a video or without one."""
+
+    if raw.get("photos"):
+        return tuple(photo for item in raw["photos"] if isinstance(item, dict) and (photo := photos.from_plain(item)))
+    if f".{raw.get('ext')}" in links.IMAGE_FILES and str(raw.get("url") or "").startswith("http"):
+        # Some of yt-dlp's sites hand out pictures as if they were videos.
+        return (Photo(str(raw["url"]), raw.get("width"), raw.get("height"), raw.get("filesize")),)
+    if str(raw.get("extractor_key") or raw.get("ie_key") or "").startswith("Instagram") and not raw.get("formats") and raw.get("thumbnails"):
+        # yt-dlp reads these posts, but only has a place for their videos.
+        photo = photos.from_versions(raw["thumbnails"])
+        return (photo,) if photo else ()
+    return ()
+
+
+def _keeps_photos(url: str, via: tuple[str, ...]) -> bool:
+    """Whether a reading of this kind reports a post without a video as such."""
+
+    return "page" in via or links.site_name(url) == "Instagram"
+
+
+def _own_folder(parent: Path, name: str, video_id: str) -> Path:
+    safe_id = re.sub(r"[^\w-]", "_", video_id)[:40]
+    for folder in (parent / name, parent / f"{name} [{safe_id}]", *(parent / f"{name} [{safe_id}] ({number})" for number in range(2, 200))):
+        try:
+            folder.mkdir()
+            return folder
+        except FileExistsError:
+            continue
+        except OSError as error:
+            raise friendly_error(error) from error
+    raise StorageError("There are already too many folders with this name.")
+
+
+def _free_name(folder: Path, stem: str, video_id: str, extension: str) -> Path:
+    """A file name nobody has, reserved until the file is there."""
+
+    safe_id = re.sub(r"[^\w-]", "_", video_id)[:40]
+    for name in (stem, f"{stem} [{safe_id}]", *(f"{stem} [{safe_id}] ({number})" for number in range(2, 1000))):
+        target = folder / f"{name}{extension}"
+        if staging.names.claim(target):
+            return target
+    raise StorageError("There are already too many files with this name in the folder.")
+
+
+def _download_picture(answer: Any, target: Path, relay: ProgressRelay) -> Path:
+    """Write a picture to disk, refusing anything that is not one."""
+
+    try:
+        length = str(answer.headers.get("Content-Length") or "")
+        size, done, kind = int(length) if length.isdigit() else 0, 0, ""
+        with target.open("wb") as stream:
+            while piece := answer.read(64 * 1024):
+                relay.check_cancelled()
+                if not done:
+                    kind = photos.kind_of(piece)
+                    if not kind:
+                        raise DownloadFailure("The site did not send a picture.", code="photo_invalid")
+                stream.write(piece)
+                done += len(piece)
+                relay.emit("downloading", done / size * 100 if size else None, "Downloading", done=done, size=size)
+        if not done or size and done < size:
+            raise ConnectionResetError("connection broken: the picture ended early")
+        return target.replace(target.with_suffix(kind))
+    except OSError as error:
+        if isinstance(error, ConnectionError):
+            raise
+        raise friendly_error(error) from error
+    finally:
+        answer.close()
 
 
 def _safe_stem(title: str) -> str:

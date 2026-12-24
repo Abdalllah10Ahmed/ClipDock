@@ -291,11 +291,7 @@ class MainWindow(frame.FramedWindow):
         if verb in {"pause", "resume", "cancel", "remove"}:
             getattr(self.downloads, verb)(job_id)
         elif verb == "again":
-            request = history.request_from(record)
-            if hasattr(request, "completed_video_ids"):
-                record.items = []
-                request = history.request_from(record)
-            self.downloads.add(request)
+            self.downloads.add(history.request_from(record, everything=True))
         elif verb == "open" and record.files:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(record.files[0])))
         elif verb == "folder":

@@ -15,6 +15,7 @@ from .models import (
     VideoQuality,
     codec_family_of,
 )
+from .photos import allowed_by
 
 _VIDEO_EXTENSIONS = {"mp4", "m4v", "webm", "mkv", "mov", "qt", "flv", "f4v", "avi", "wmv", "mpg", "mpeg", "ts", "ogv", "3gp", "unknown_video"}
 _NAMED_HEIGHTS = {"sd": 480, "hd": 720, "fullhd": 1080, "uhd": 2160, "4k": 2160}
@@ -285,10 +286,11 @@ def largest_thumbnail(raw: dict[str, Any]) -> str | None:
     if not thumbnails:
         return str(raw["thumbnail"]) if raw.get("thumbnail") else None
 
-    def rank(entry: tuple[int, dict[str, Any]]) -> tuple[float, float, int]:
+    def rank(entry: tuple[int, dict[str, Any]]) -> tuple[bool, float, float, int, int]:
         position, item = entry
         area = (number(item.get("width")) or 0) * (number(item.get("height")) or 0)
-        return area, number(item.get("preference")) or 0, position
+        whole, limit = allowed_by(str(item["url"]))
+        return whole, area, number(item.get("preference")) or 0, limit, position
 
     return str(max(enumerate(thumbnails), key=rank)[1]["url"])
 

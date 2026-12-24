@@ -626,6 +626,23 @@ def cut(
         unfinished.unlink(missing_ok=True)
 
 
+def convert_picture(ffmpeg: str, source: Path, target: Path, side: int, relay: ProgressRelay) -> None:
+    """Write a picture in another format, and no larger than ``side`` if that is given."""
+
+    steps = [f"scale='min({side},iw)':'min({side},ih)':force_original_aspect_ratio=decrease:flags=lanczos"] if side else []
+    if target.suffix == ".jpg":
+        # JPEG has no transparency.  White is what a page would show behind it.
+        steps.append("format=rgba,split[front][back];[back]drawbox=c=white:replace=1:t=fill[paper];[paper][front]overlay=format=auto")
+    quality = {".jpg": ["-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj444p"], ".png": ["-c:v", "png"], ".webp": ["-c:v", "libwebp", "-quality", "92"]}[target.suffix]
+    command = [ffmpeg, "-hide_banner", "-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-i", str(source), *(["-vf", ",".join(steps)] if steps else []), "-frames:v", "1", "-update", "1", *quality, str(target)]
+    try:
+        _run(command, relay, lambda _written: None, lambda: None)
+    except DownloadFailure as error:
+        raise DownloadFailure("The photo was downloaded but could not be converted. Save the original instead.", code="ffmpeg_failed") from error
+    if not target.is_file() or not target.stat().st_size:
+        raise DownloadFailure("The photo was downloaded but could not be converted. Save the original instead.", code="ffmpeg_failed")
+
+
 # ------------------------------------------------------------------ all of it
 
 

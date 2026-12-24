@@ -18,7 +18,7 @@ from typing import Any
 
 from .links import site_name
 from .models import (
-    AnyRequest, DownloadMode, DownloadRequest, LinkDownloadRequest, PlaylistDownloadRequest, PlaylistInfo, PlaylistMedia, PlaylistQuality,
+    AnyRequest, DownloadMode, DownloadRequest, LinkDownloadRequest, PhotoFormat, PlaylistDownloadRequest, PlaylistInfo, PlaylistMedia, PlaylistQuality,
     StreamPreference, SubtitleFormat, SubtitleSource, Trim, VideoInfo,
 )
 from .settings import default_settings_directory, write_json
@@ -45,7 +45,7 @@ FAILED_ITEM = "failed"
 
 _CHOICES = (
     "audio_bitrate", "audio_track_id", "merge_audio_track", "keep_original_audio", "preference", "subtitle_format", "subtitle_source",
-    "subtitle_language", "embed_cover",
+    "subtitle_language", "embed_cover", "photo_numbers", "photo_format", "photo_side", "photo_folder",
 )
 
 
@@ -139,6 +139,10 @@ def record_for(request: AnyRequest) -> Record:
     else:
         info, mode = None, request.media
     choices = describe(request)
+    if mode is DownloadMode.PHOTOS and isinstance(info, VideoInfo):
+        count = len(info.photos if choices["photo_numbers"] is None else choices["photo_numbers"])
+    else:
+        count = len(choices.get("videos") or [None])
     return Record(
         title=info.title if info else request.url,
         url=request.url,
@@ -148,7 +152,7 @@ def record_for(request: AnyRequest) -> Record:
         thumbnail=(info.thumbnail_url or "") if info else "",
         duration=getattr(info, "duration", None),
         detail=detail_of(mode, choices),
-        total=len(choices.get("videos") or [None]),
+        total=max(1, count),
         request=choices,
     )
 
@@ -161,6 +165,7 @@ def detail_of(mode: DownloadMode, choices: dict[str, Any]) -> str:
         "video": [f"{choices['height']}p" if choices.get("height") else "Video"],
         "audio": ["MP3", f"{choices.get('audio_bitrate')} kbps"],
         "thumbnail": ["Thumbnail"],
+        "photos": ["Photos", {"jpg": "JPG", "png": "PNG"}.get(str(choices.get("photo_format")), ""), f"up to {choices['photo_side']} px" if choices.get("photo_side") else ""],
         "subtitles": ["Subtitles", str(choices.get("subtitle_format") or "").upper()],
     }.get(kind, [])
     if choices.get("trim"):
@@ -176,10 +181,15 @@ def _enum(kind: type[Enum], value: Any, default: Any) -> Any:
         return default
 
 
-def request_from(record: Record) -> AnyRequest:
-    """Rebuild a request from its record.  Finished playlist videos are skipped."""
+def request_from(record: Record, *, everything: bool = False) -> AnyRequest:
+    """Rebuild a request from its record.
+
+    What was already saved of a playlist or an album is skipped, unless
+    ``everything`` is wanted again.
+    """
 
     stored = record.request
+    saved = [] if everything else [item for item in record.items if item.get("state") == SAVED_ITEM and item.get("path") and Path(item["path"]).exists()]
     height = stored.get("height")
     quality = PlaylistQuality(int(height), stored.get("fps")) if height is not None else None
     shared: dict[str, Any] = {
@@ -192,14 +202,14 @@ def request_from(record: Record) -> AnyRequest:
         "subtitle_source": _enum(SubtitleSource, stored.get("subtitle_source"), SubtitleSource.MANUAL),
         "subtitle_language": str(stored.get("subtitle_language") or ""),
         "embed_cover": bool(stored.get("embed_cover", True)),
-        "pieces": tuple(record.pieces),
+        "pieces": () if everything else tuple(record.pieces),
     }
     if record.mode == DownloadMode.PLAYLIST.value and stored.get("videos"):
         videos = tuple(
             VideoInfo(video_id=str(item["id"]), title=str(item["title"]), normalized_url=str(item["url"]), audio_available=True, entry_index=int(item.get("index") or 0))
             for item in stored["videos"]
         )
-        done = tuple(item.get("id") or item.get("url", "") for item in record.items if item.get("state") == SAVED_ITEM and item.get("path") and Path(item["path"]).exists())
+        done = tuple(item.get("id") or item.get("url", "") for item in saved)
         return PlaylistDownloadRequest(
             info=PlaylistInfo(record.id, record.title, videos, record.url, record.site), media=_enum(PlaylistMedia, stored.get("media"), PlaylistMedia.VIDEO),
             completed_video_ids=done, **shared,
@@ -211,6 +221,11 @@ def request_from(record: Record) -> AnyRequest:
         merge_audio_track=bool(stored.get("merge_audio_track", True)),
         keep_original_audio=bool(stored.get("keep_original_audio", True)),
         trim=Trim(float(trim[0]), trim[1]) if trim else None,
+        photo_numbers=None if stored.get("photo_numbers") is None else tuple(int(number) for number in stored["photo_numbers"]),
+        photo_format=_enum(PhotoFormat, stored.get("photo_format"), PhotoFormat.ORIGINAL),
+        photo_side=int(stored.get("photo_side") or 0),
+        photo_folder=bool(stored.get("photo_folder", True)),
+        saved_photos=tuple((int(item["id"]), item["path"]) for item in saved if str(item.get("id") or "").isdigit()),
         **shared,
     )
 

@@ -140,11 +140,11 @@ CAUSES: tuple[Cause, ...] = (
         "This was removed, or the link is wrong.",
     ),
     Cause("not_found", ("http error 404", "http error 410", "page not found"), "There is nothing at this address. It was removed, or the link is wrong."),
-    Cause("no_media", ("no video could be found", "there is no video", "no media found", "no video formats found", "does not have a video", "no downloadable"), "There is no video or audio in this post."),
+    Cause("no_media", ("no video could be found", "there is no video", "no media found", "no video formats found", "does not have a video", "no downloadable"), "There is no video, sound or photo in this post."),
     Cause(
         "unsupported_url",
         ("unsupported url", "no suitable extractor", "is not a valid url"),
-        "ClipDock could not find a video on this page.",
+        "ClipDock could not find a video or photo on this page.",
         ACTION_UPDATE_ENGINE,
         ExtractionError,
     ),

@@ -3,16 +3,17 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
-from PySide6.QtCore import QMimeData, Qt, QUrl
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QEvent, QMimeData, Qt, QUrl
+from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtWidgets import QAbstractButton, QComboBox, QLineEdit
 
 from tests.gui_support import WindowTestCase, wait
 from tests.support import SiteIE, media_folder, streams
+from youtube_downloader.core import engine as engine_module
 from youtube_downloader.core import settings, ytdlp
 from youtube_downloader.core.errors import DownloadFailure
 from youtube_downloader.core.history import History
-from youtube_downloader.core.models import DownloadMode, SubtitleFormat, SubtitleSource, Trim, format_size
+from youtube_downloader.core.models import DownloadMode, PhotoFormat, SubtitleFormat, SubtitleSource, Trim, format_size
 from youtube_downloader.core.updates import DownloadedUpdate, UpdateCheck
 from youtube_downloader.gui import main_window, themes, upkeep
 
@@ -22,8 +23,14 @@ def link(name: str) -> str:
 
 
 class PastingTests(WindowTestCase):
-    def test_all_six_modes_are_there(self) -> None:
-        self.assertEqual([button.text().strip() for button in self.composer.modes.values()], ["Video", "Audio", "Thumbnail", "Subtitles", "Playlist", "Batch"])
+    def test_every_mode_is_there(self) -> None:
+        self.assertEqual([button.text().strip() for button in self.composer.modes.values()], ["Video", "Audio", "Photos", "Thumbnail", "Subtitles", "Playlist", "Batch"])
+
+    def test_the_modes_fit_into_the_smallest_window(self) -> None:
+        self.window.resize(self.window.minimumSize())
+        self.app.processEvents()
+        batch = self.composer.modes[DownloadMode.QUEUE]
+        self.assertLessEqual(batch.mapTo(self.window, batch.rect().topRight()).x(), self.window.width())
 
     def test_a_pasted_link_is_read_without_pressing_anything(self) -> None:
         QGuiApplication.clipboard().setText(link("one"))
@@ -191,6 +198,99 @@ class ChoosingTests(WindowTestCase):
     def test_the_folder_is_remembered(self) -> None:
         self.open()
         self.assertEqual(self.composer.folder, self.folder)
+
+
+class PhotoTests(WindowTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = mock.patch.object(engine_module, "_keeps_photos", lambda *_: True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def look(self, name: str) -> None:
+        self.paste(link(name))
+        self.assertTrue(wait(lambda: not self.composer.is_busy))
+
+    def weight(self, *names: str) -> str:
+        return format_size(sum((media_folder() / name).stat().st_size for name in names))
+
+    def test_a_photo_opens_in_the_photos_mode_by_itself(self) -> None:
+        self.look("photo")
+        self.assertTrue(self.composer.modes[DownloadMode.PHOTOS].isChecked())
+        self.assertFalse(self.composer.grid.isVisible())
+        self.assertIn("1200 \u00d7 900", self.composer.meta.text())
+        self.assertEqual(self.composer.quality.currentText(), f"Original \u00b7 JPG \u00b7 {self.weight('photo-1.jpg')}")
+        self.assertEqual(self.composer.quality.count(), 2, "a JPG need not be turned into a JPG")
+        for mode in (DownloadMode.VIDEO, DownloadMode.THUMBNAIL):
+            self.assertFalse(self.composer.modes[mode].isEnabled())
+
+    def test_the_photos_of_an_album_can_be_chosen(self) -> None:
+        self.look("album")
+        grid = self.composer.grid
+        self.assertEqual((grid.count(), grid.ticked()), (3, (0, 1, 2)))
+        self.assertEqual(self.composer.total.text(), self.weight("photo-1.jpg", "photo-2.jpg", "photo-3.png"))
+        self.assertIsNone(self.composer.requests()[0].photo_numbers)
+        grid.itemClicked.emit(grid.item(1))
+        self.assertEqual((self.composer.every_label.text(), self.composer.download.text().strip()), ("2 of 3 photos", "Download 2 photos"))
+        self.assertEqual(self.composer.total.text(), self.weight("photo-1.jpg", "photo-3.png"))
+        self.assertEqual(self.composer.requests()[0].photo_numbers, (0, 2))
+        self.composer.every.click()
+        self.assertEqual(grid.ticked(), (0, 1, 2))
+        self.composer.every.click()
+        self.assertFalse(self.composer.download.isEnabled())
+
+    def test_a_tick_can_be_set_with_the_keyboard(self) -> None:
+        self.look("album")
+        self.composer.grid.setCurrentRow(2)
+        self.composer.grid.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier))
+        self.assertEqual(self.composer.grid.ticked(), (0, 1))
+
+    def test_the_photos_next_to_a_video_are_offered(self) -> None:
+        self.look("both")
+        self.assertTrue(self.composer.modes[DownloadMode.VIDEO].isChecked())
+        self.assertEqual(self.composer.stills.text().strip(), "This also has 3 photos")
+        self.composer.stills.click()
+        self.assertEqual((self.composer.requests()[0].mode, self.composer.grid.isVisible()), (DownloadMode.PHOTOS, True))
+        self.composer.modes[DownloadMode.VIDEO].click()
+        self.assertEqual((self.composer.requests()[0].mode, self.composer.grid.isVisible()), (DownloadMode.VIDEO, False))
+
+    def test_the_photos_next_to_several_videos_are_offered(self) -> None:
+        self.look("mixed")
+        self.assertEqual((self.composer._state, self.composer.stills.isVisible()), ("list", True))
+        self.composer.stills.click()
+        self.assertEqual((self.composer.grid.count(), self.composer.videos.isVisible(), self.composer.requests()[0].mode), (3, False, DownloadMode.PHOTOS))
+        self.assertTrue(wait(lambda: not self.composer.is_busy))
+        self.composer.modes[DownloadMode.PLAYLIST].click()
+        self.assertEqual((self.composer._state, self.composer.videos.topLevelItemCount()), ("list", 2))
+
+    def test_the_choices_for_photos_are_remembered(self) -> None:
+        self.look("album")
+        self.composer.quality.setCurrentIndex(2)
+        self.composer.side.setCurrentIndex(3)
+        self.composer.together.setChecked(False)
+        self.open()
+        self.look("album")
+        request = self.composer.requests()[0]
+        self.assertEqual((request.photo_format, request.photo_side, request.photo_folder), (PhotoFormat.PNG, 1080, False))
+
+    def test_a_saved_album_says_what_it_is(self) -> None:
+        self.look("album")
+        self.composer.download.click()
+        self.finish()
+        job = next(iter(self.downloads.jobs.values()))
+        card = self.window.list.cards[job.record.id]
+        self.assertEqual((job.state, len(job.record.items), job.record.total), ("complete", 3, 3))
+        self.assertIn("3 photos", card.status.text())
+        self.window._on_asked("again", job.record.id)
+        self.finish()
+        self.assertEqual((len(self.downloads.jobs), len(job.record.files)), (2, 3), "the first download keeps its files")
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir() if path.name[0] != "."), ["My album", "My album [album]"])
+
+    def test_a_batch_recognises_photos_by_itself(self) -> None:
+        self.paste(f"{link('one')}\n{link('album')}")
+        self.composer.download.click()
+        self.finish()
+        self.assertEqual([(job.record.mode, job.state, job.record.total) for job in self.downloads.jobs.values()], [("video", "complete", 1), ("photos", "complete", 3)])
 
 
 class DownloadingTests(WindowTestCase):

@@ -125,7 +125,7 @@ class IconButton(QToolButton, Themed):
 class ModeButton(QToolButton, Themed):
     def __init__(self, icon: str, text: str) -> None:
         super().__init__()
-        self._icon = icon
+        self._icon, self._name = icon, text
         self.setText(f" {text}")
         self.setCheckable(True)
         self.setProperty("role", "mode")
@@ -135,6 +135,12 @@ class ModeButton(QToolButton, Themed):
     def apply_colours(self, colours: Colours) -> None:
         self.setIcon(icons.icon(self._icon, colours.muted, colours.faint, checked=colours.accent))
         self.setIconSize(QSize(17, 17))
+
+    def set_compact(self, compact: bool) -> None:
+        """Leave the icon out where there is only room for the word."""
+
+        self.setText(self._name if compact else f" {self._name}")
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly if compact else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
 
 
 class Picker(QComboBox, Themed):

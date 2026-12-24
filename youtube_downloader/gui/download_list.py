@@ -19,7 +19,9 @@ from .themes import Colours
 from .widgets import Button, ElidedLabel, IconButton, ProgressLine, Themed, Thumbnail, apply_colours, label, set_role
 
 PAGE = 40
-MODE_ICONS = {"video": "video", "audio": "audio", "thumbnail": "thumbnail", "subtitles": "subtitles", "playlist": "playlist"}
+# Downloads that save several files, one after another.
+_SEVERAL = {"playlist", "photos"}
+MODE_ICONS = {"video": "video", "audio": "audio", "photos": "photos", "thumbnail": "thumbnail", "subtitles": "subtitles", "playlist": "playlist"}
 _FIXES = {
     ACTION_RETRY: "Try again", ACTION_SIGN_IN: "Sign in", ACTION_UPDATE_ENGINE: "Update and try again", ACTION_INSTALL_FFMPEG: "Install FFmpeg",
 }
@@ -51,6 +53,8 @@ def progress_text(record: Record) -> list[str]:
     if record.mode == "playlist":
         # The bytes are those of one video, the percentage is for all of them.
         return [part for part in (arrived if record.state == RUNNING else percent,) if part]
+    if record.mode == "photos" and record.total > 1:
+        return [part for part in (percent,) if part]
     return [part for part in (percent, arrived) if part]
 
 
@@ -66,16 +70,18 @@ def status_text(job: Job) -> str:
     if job.state == QUEUED:
         return " \u00b7 ".join([*where, "Waiting", *progress_text(record)])
     if job.state in {PAUSED, INTERRUPTED}:
-        saved = f"{len(record.files)} of {record.total} saved" if record.mode == "playlist" else ""
+        saved = f"{len(record.files)} of {record.total} saved" if record.mode in _SEVERAL and record.total > 1 else ""
         return " \u00b7 ".join(part for part in (*where, "Paused" if job.state == PAUSED else "Stopped when ClipDock closed", saved, *progress_text(record)) if part)
     if job.state == CANCELLED:
         return " \u00b7 ".join([*where, "Cancelled"])
+    if job.state == PARTIAL and record.mode == "photos":
+        return record.reason or "Some photos could not be saved."
     if job.state == PARTIAL and record.mode == "playlist":
         return f"{len(record.files)} of {record.total} saved \u00b7 {record.reason or 'open the list to see why'}"
     if job.state in {FAILED, PARTIAL}:
         return record.reason or "It could not be saved."
     size = _size_on_disk(record.files)
-    count = f"{len(record.files)} files" if len(record.files) > 1 else ""
+    count = f"{len(record.files)} {'photos' if record.mode == 'photos' else 'files'}" if len(record.files) > 1 else ""
     return " \u00b7 ".join(part for part in (*where, count, format_size(size) if size else "The file was moved or deleted") if part)
 
 
@@ -147,7 +153,9 @@ class JobCard(QFrame, Themed):
         self.title.setText(record.title)
         self.status.setText(status_text(job))
         set_role(self.status, "danger" if state == FAILED else "muted")
-        self.picture.set_badge(format_duration(record.duration) if record.mode != "playlist" else f"{record.total}")
+        self.picture.set_icon(MODE_ICONS.get(record.mode, "video"))
+        several = record.mode in _SEVERAL and record.total > 1
+        self.picture.set_badge(f"{record.total}" if several or record.mode == "playlist" else "" if record.mode == "photos" else format_duration(record.duration))
         paused = state in {PAUSED, INTERRUPTED}
         self.bar.setVisible(state in {RUNNING, QUEUED} or paused and bool(record.percent))
         # The moving bar is for work whose end nobody knows.

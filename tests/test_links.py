@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from youtube_downloader.core.links import find_links, guess, reading_url, site_name
+from youtube_downloader.core.links import find_links, guess, is_short, reading_url, site_name
 from youtube_downloader.core.models import DownloadMode
 from youtube_downloader.core.urls import UrlValidationError, normalize_media_url
 
@@ -85,9 +85,22 @@ EXPECTED = {
         https://podcasts.apple.com/us/podcast/a-show/id1135137367
         https://www.ted.com/playlists/171/the_most_popular_talks
     """,
-    DownloadMode.THUMBNAIL: """
+    DownloadMode.PHOTOS: """
         https://example.com/picture.jpg
         https://example.com/picture.webp?width=800
+        https://pbs.twimg.com/media/ABC?format=jpg&name=large
+        https://x.com/nasa/status/1732824684683784516/photo/1
+        https://www.tiktok.com/@chillezy/photo/7240411748395422469
+        https://www.facebook.com/photo/?fbid=10165113568399554
+        https://www.facebook.com/nasa/photos/a.1/2/
+        https://www.flickr.com/photos/departingyyz/16089302239
+        https://www.reddit.com/gallery/hrrh23
+        https://unsplash.com/photos/lsoogGC_5dg
+        https://www.pexels.com/photo/brown-rocks-during-golden-hour-2014422/
+        https://www.artstation.com/artwork/LQVJr
+        https://www.behance.net/gallery/17386197/A-Short-Story
+        https://imgur.com/a/TcBmP
+        https://commons.wikimedia.org/wiki/File:The_Earth_seen_from_Apollo_17.jpg
     """,
 }
 BLOCKED = """
@@ -132,6 +145,12 @@ class LinkTypeTests(unittest.TestCase):
     def test_a_channels_front_page_is_read_as_its_videos(self) -> None:
         self.assertEqual(reading_url("https://www.youtube.com/@Blender"), "https://www.youtube.com/@Blender/videos")
         self.assertEqual(reading_url("https://www.youtube.com/@Blender/shorts"), "https://www.youtube.com/@Blender/shorts")
+
+    def test_a_link_that_only_leads_to_another_is_known(self) -> None:
+        for address in ("https://vm.tiktok.com/ZSe4FqkKd", "https://vt.tiktok.com/ZSe4FqkKd/", "https://www.tiktok.com/t/ZTd1/", "https://pin.it/1xCWnLgZJ", "https://redd.it/6rrwyj", "https://bit.ly/3cLA6fK", "https://www.instagram.com/share/p/BAx/"):
+            self.assertTrue(is_short(address), address)
+        for address in ("https://www.tiktok.com/@a/video/1", "https://pinterest.com/pin/1/", "https://t.me/a/1", "https://youtu.be/abc", "https://notbit.ly/x"):
+            self.assertFalse(is_short(address), address)
 
     def test_sites_have_the_names_people_use(self) -> None:
         self.assertEqual(site_name("https://m.youtube.com/watch?v=1"), "YouTube")

@@ -12,7 +12,7 @@ from ..core import history, staging
 from ..core.engine import Engine
 from ..core.errors import AppError, CancelledError
 from ..core.history import CANCELLED, COMPLETE, FAILED, INTERRUPTED, PARTIAL, PAUSED, QUEUED, RUNNING, History, Record
-from ..core.models import AnyRequest, DownloadResult, PlaylistDownloadResult, PlaylistInfo, ProgressEvent
+from ..core.models import AnyRequest, DownloadMode, DownloadResult, PlaylistDownloadResult, PlaylistInfo, ProgressEvent
 from .tasks import Task
 
 MOST_AT_ONCE = 6
@@ -233,6 +233,10 @@ class Downloads(QObject):
             record.duration = getattr(info, "duration", None)
             if isinstance(info, PlaylistInfo):
                 record.total = len(info.selectable_videos)
+            elif record.mode == DownloadMode.PHOTOS.value or info.only_photos and record.mode == DownloadMode.VIDEO.value:
+                # A batch does not know which of its links are photos.
+                record.mode, record.total = DownloadMode.PHOTOS.value, len(record.request.get("photo_numbers") or info.photos)
+                record.detail = history.detail_of(DownloadMode.PHOTOS, record.request)
         self._note_pieces(job, event)
         if event.item is not None and event.item.state != "running":
             item = event.item
@@ -257,7 +261,8 @@ class Downloads(QObject):
             record.state = PARTIAL if record.failures else COMPLETE
             record.reason = result.failures[0].reason if len(result.failures) == 1 else ""
         else:
-            for path in result.all_paths:
+            # The photos of a post were noted one by one as they came in.
+            for path in [path for path in result.all_paths if path not in record.files]:
                 record.note_item("", record.title, history.SAVED_ITEM, path)
             record.state = PARTIAL if result.warning else COMPLETE
             record.reason = result.warning

@@ -58,11 +58,26 @@ _COLLECTIONS: tuple[tuple[str, str], ...] = (
     ("nicovideo.jp", r"^/(?:mylist|series|user)/"),
 )
 
+# Pages that show photos, by host and path.
+_PHOTO_POSTS = re.compile(
+    r"(?:(?:twitter|x)\.com/[^/]+/status/\d+/photo/|tiktok\.com/@[\w.-]*/photo/|facebook\.com/(?:photo(?:\.php)?(?:/|$)|[^/]+/photos/)|flickr\.com/photos/|reddit\.com/gallery/|"
+    r"unsplash\.com/photos/|pexels\.com/photo/|pixabay\.com/(?:[a-z]{2}/)?photos/|500px\.com/photo/|deviantart\.com/[^/]+/art/|artstation\.com/artwork/|behance\.net/gallery/|imgur\.com/(?:a|gallery)/|"
+    r"commons\.wikimedia\.org/wiki/file:.+\.(?:jpe?g|png|webp|gif|tiff?)$)"
+)
+
+# What the "share" button of a phone gives, and other links that only lead on.
+_SHORT_LINKS = re.compile(
+    r"https?://(?:www\.)?(?:v[mt]\.tiktok\.com|tiktok\.com/t|pin\.it|redd\.it|t\.co|instagram\.com/share|on\.soundcloud\.com|lnkd\.in|bit\.ly|tinyurl\.com|goo\.gl|is\.gd|ow\.ly|buff\.ly|"
+    r"cutt\.ly|rb\.gy|t\.ly|shorturl\.at|spotify\.link)/[^/?#]"
+)
+
 SITE_NAMES = {
     "youtube.com": "YouTube", "youtu.be": "YouTube", "music.youtube.com": "YouTube Music", "tiktok.com": "TikTok", "instagram.com": "Instagram", "facebook.com": "Facebook",
     "fb.watch": "Facebook", "x.com": "X", "twitter.com": "X", "reddit.com": "Reddit", "redd.it": "Reddit", "vimeo.com": "Vimeo", "dailymotion.com": "Dailymotion", "twitch.tv": "Twitch",
     "kick.com": "Kick", "rumble.com": "Rumble", "odysee.com": "Odysee", "bilibili.com": "Bilibili", "soundcloud.com": "SoundCloud", "bandcamp.com": "Bandcamp", "mixcloud.com": "Mixcloud",
     "pinterest.com": "Pinterest", "pin.it": "Pinterest", "linkedin.com": "LinkedIn", "threads.net": "Threads", "threads.com": "Threads", "snapchat.com": "Snapchat", "t.me": "Telegram",
+    "flickr.com": "Flickr", "tumblr.com": "Tumblr", "unsplash.com": "Unsplash", "pexels.com": "Pexels", "pixabay.com": "Pixabay", "deviantart.com": "DeviantArt", "artstation.com": "ArtStation",
+    "behance.net": "Behance", "500px.com": "500px", "commons.wikimedia.org": "Wikimedia Commons", "wikipedia.org": "Wikipedia",
     "ted.com": "TED", "archive.org": "Internet Archive", "vk.com": "VK", "ok.ru": "OK.ru", "streamable.com": "Streamable", "bsky.app": "Bluesky", "imgur.com": "Imgur", "9gag.com": "9GAG",
 }
 
@@ -112,10 +127,25 @@ def find_links(text: str) -> list[str]:
     return found
 
 
+def is_short(url: str) -> bool:
+    """Whether an address only leads to another one."""
+
+    return _SHORT_LINKS.match(url) is not None
+
+
 def is_file(url: str) -> bool:
     """Whether an address leads straight to a file, without a page around it."""
 
     return urlsplit(url).path.lower().endswith((*AUDIO_FILES, *VIDEO_FILES))
+
+
+def is_picture(url: str) -> bool:
+    """Whether an address leads straight to a picture."""
+
+    parts = urlsplit(url)
+    host, path = (parts.hostname or "").lower(), parts.path.lower()
+    # These hosts serve nothing else, and often leave the ending out.
+    return path.endswith(IMAGE_FILES) and "wiki/" not in path or host in {"pbs.twimg.com", "i.pinimg.com", "images.unsplash.com", "live.staticflickr.com"} and "/profile" not in path
 
 
 def guess(url: str) -> LinkGuess:
@@ -136,8 +166,8 @@ def guess(url: str) -> LinkGuess:
 
     if path.endswith(AUDIO_FILES):
         return LinkGuess(url, DownloadMode.AUDIO, site)
-    if path.endswith(IMAGE_FILES):
-        return LinkGuess(url, DownloadMode.THUMBNAIL, site)
+    if is_picture(url) or _PHOTO_POSTS.search(f"{host}{path}"):
+        return LinkGuess(url, DownloadMode.PHOTOS, site)
 
     listed = parse_qs(parts.query).get("list", [""])[0]
     if site.startswith("YouTube") and listed and ("v=" in parts.query or host == "youtu.be"):

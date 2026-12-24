@@ -26,6 +26,9 @@ from youtube_downloader.core.binaries import find_ffmpeg
 FFMPEG = find_ffmpeg()
 VTT = "WEBVTT\n\n00:00.000 --> 00:01.000\nhello\n"
 LONG = 20  # seconds of the longer test video
+PHOTOS = {
+    "photo-1.jpg": "1200x900", "photo-2.jpg": "900x1200", "photo-3.png": "800x800", "photo-4.webp": "640x480", "photo-5.gif": "500x400", "photo-6.bmp": "300x200", "photo-1-small.jpg": "320x240",
+}
 
 
 def ffmpeg(*arguments: str, folder: Path | None = None) -> str:
@@ -53,6 +56,8 @@ def media_folder() -> Path:
     ffmpeg(*picture, *sound, "-c:v", "libvpx", "-c:a", "libvorbis", "-shortest", str(folder / "full.webm"))
     for name in ("cover.jpg", "cover.png"):
         ffmpeg("-f", "lavfi", "-i", "color=c=red:size=320x180", "-frames:v", "1", str(folder / name))
+    for name, size in PHOTOS.items():
+        ffmpeg("-f", "lavfi", "-i", f"testsrc2=size={size}", "-frames:v", "1", str(folder / name))
     # Something of a few megabytes, in the shapes that sites hand out.
     noise = ["-f", "lavfi", "-i", f"testsrc2=duration={LONG}:size=640x360:rate=25,noise=alls=30:allf=t"]
     tone = ["-f", "lavfi", "-i", f"sine=frequency=440:duration={LONG}"]
@@ -72,6 +77,8 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
     refusal_text = "Refused"
     # Addresses answered with another file than their name says.
     instead: dict[str, str] = {}
+    # Addresses that lead to another one.
+    moved: dict[str, str] = {}
     delay = 0.0
     served: list[str] = []
     # Bytes sent of every file.
@@ -81,7 +88,22 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
     slice_time = 0.0
     browsers_only = False
 
+    def do_HEAD(self) -> None:
+        if not self.lead_on():
+            super().do_HEAD()
+
+    def lead_on(self) -> bool:
+        target = self.moved.get(self.path.split("?", 1)[0])
+        if target:
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        return bool(target)
+
     def do_GET(self) -> None:
+        if self.lead_on():
+            return
         path = self.path.split("?", 1)[0]
         if self.browsers_only and not self.headers.get("sec-ch-ua"):
             self.send_error(406)
@@ -150,6 +172,16 @@ class SiteIE(InfoExtractor):
             return self.playlist_result([self._video("part1"), self._video("part2")], "gallery", "Two in one post")
         if name == "wrapped":
             return self.playlist_result([self._video("inner")], "wrapped", "Wrapper")
+        if name in {"photo", "album", "both", "mixed"}:
+            pictures = [
+                {"url": f"{self.base}/photo-1.jpg", "width": 1200, "height": 900, "preview": f"{self.base}/photo-1-small.jpg"}, {"url": f"{self.base}/photo-2.jpg"}, {"url": f"{self.base}/photo-3.png"},
+            ]
+            more = {"photos": pictures[:1] if name == "photo" else pictures}
+            if name == "both":
+                return {**self._video(name), **more}
+            if name == "mixed":
+                return {**self.playlist_result([self._video("part1"), self._video("part2")], name, "Two videos and photos"), **more}
+            return {"id": name, "title": f"My {name}", "uploader": "Tester", "formats": [], **more}
         if name == "private":
             raise ExtractorError("Private video. Sign in if you've been granted access", expected=True)
         if name == "broken":
@@ -203,7 +235,7 @@ class SiteTestCase(unittest.TestCase):
         source = media_folder()
         for code in ("de", "en", "fr"):
             (source / f"{code}.vtt").write_text(VTT, encoding="utf-8")
-        _Handler.refusals, _Handler.instead, _Handler.served, _Handler.sent, _Handler.delay = {}, {}, [], Counter(), 0.0
+        _Handler.refusals, _Handler.instead, _Handler.moved, _Handler.served, _Handler.sent, _Handler.delay = {}, {}, {}, [], Counter(), 0.0
         _Handler.parts, _Handler.slice_time, _Handler.browsers_only, _Handler.refusal_text = True, 0.0, False, "Refused"
         self.site = _Handler
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: _Handler(*args, directory=str(source)))

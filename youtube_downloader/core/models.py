@@ -65,6 +65,7 @@ def parse_timestamp(text: str) -> float | None:
 class DownloadMode(str, Enum):
     VIDEO = "video"
     AUDIO = "audio"
+    PHOTOS = "photos"
     THUMBNAIL = "thumbnail"
     SUBTITLES = "subtitles"
     PLAYLIST = "playlist"
@@ -83,6 +84,14 @@ class SubtitleFormat(str, Enum):
 class SubtitleSource(str, Enum):
     MANUAL = "manual"
     AUTO = "auto"
+
+
+class PhotoFormat(str, Enum):
+    """What a picture is saved as."""
+
+    ORIGINAL = "original"  # the site's own file, byte for byte
+    JPG = "jpg"
+    PNG = "png"
 
 
 class PlaylistMedia(str, Enum):
@@ -203,6 +212,29 @@ def _resolution_label(height: int, fps: float | None) -> str:
 
 
 @dataclass(frozen=True)
+class Photo:
+    """One picture, at the largest size the site gives out."""
+
+    url: str
+    width: int | None = None
+    height: int | None = None
+    # Bytes, once the server has been asked.
+    size: int | None = None
+    # Its real type, such as ".jpg", whatever the address says.  Empty until the
+    # server has been asked.
+    extension: str = ""
+    # Other addresses of the same picture, best first.
+    others: tuple[str, ...] = ()
+    # A small version, for showing it.
+    preview: str = ""
+    name: str = ""
+
+    @property
+    def dimensions(self) -> str:
+        return f"{self.width} \u00d7 {self.height}" if self.width and self.height else ""
+
+
+@dataclass(frozen=True)
 class VideoQuality:
     """One resolution and frame rate a video can be saved at."""
 
@@ -285,6 +317,7 @@ class VideoInfo:
     unavailable_reason: str = ""
     subtitle_tracks: tuple[SubtitleTrackInfo, ...] = ()
     audio_tracks: tuple[AudioTrackInfo, ...] = ()
+    photos: tuple[Photo, ...] = ()
     site: str = ""
     uploader: str = ""
     # The playlist this video was opened from, if the link named one.
@@ -300,6 +333,10 @@ class VideoInfo:
         return "quick" in self.via
 
     @property
+    def only_photos(self) -> bool:
+        return bool(self.photos) and not self.qualities
+
+    @property
     def manual_subtitle_tracks(self) -> tuple[SubtitleTrackInfo, ...]:
         return tuple(track for track in self.subtitle_tracks if not track.automatic)
 
@@ -313,6 +350,8 @@ class VideoInfo:
 
         if self.qualities:
             return DownloadMode.VIDEO
+        if self.photos:
+            return DownloadMode.PHOTOS
         if self.audio_available:
             return DownloadMode.AUDIO
         if self.thumbnail_url:
@@ -330,10 +369,18 @@ class PlaylistInfo:
     thumbnail_url: str | None = None
     # True when the list was longer than ClipDock reads in one go.
     truncated: bool = False
+    # The pictures of a post that holds several videos as well.
+    photos: tuple[Photo, ...] = ()
 
     @property
     def selectable_videos(self) -> tuple[VideoInfo, ...]:
         return tuple(video for video in self.videos if video.selectable)
+
+    @property
+    def album(self) -> VideoInfo:
+        """Its pictures, as a post of their own."""
+
+        return VideoInfo(self.playlist_id, self.title, normalized_url=self.normalized_url, site=self.site, thumbnail_url=self.thumbnail_url, photos=self.photos)
 
 
 @dataclass(frozen=True)
@@ -355,6 +402,15 @@ class DownloadRequest:
     subtitle_language: str = ""
     embed_cover: bool = True
     trim: Trim | None = None
+    # Which pictures of a post to save, counted from 0.  None means all.
+    photo_numbers: tuple[int, ...] | None = None
+    photo_format: PhotoFormat = PhotoFormat.ORIGINAL
+    # Pictures are made smaller than this many pixels a side.  0 leaves them.
+    photo_side: int = 0
+    # Whether several pictures get a folder of their own.
+    photo_folder: bool = True
+    # Pictures an earlier try already saved, by number.
+    saved_photos: tuple[tuple[int, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -403,6 +459,11 @@ class LinkDownloadRequest:
     embed_cover: bool = True
     trim: Trim | None = None
     pieces: tuple[str, ...] = ()
+    photo_numbers: tuple[int, ...] | None = None
+    photo_format: PhotoFormat = PhotoFormat.ORIGINAL
+    photo_side: int = 0
+    photo_folder: bool = True
+    saved_photos: tuple[tuple[int, str], ...] = ()
 
 
 AnyRequest = DownloadRequest | PlaylistDownloadRequest | LinkDownloadRequest

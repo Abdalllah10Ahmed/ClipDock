@@ -16,10 +16,11 @@ from ..core.errors import ACTION_NONE, ACTION_RETRY, ACTION_SIGN_IN, ACTION_UPDA
 from ..core.formats import nearest_quality
 from ..core.links import find_links, guess
 from ..core.models import (
-    AUDIO_BITRATES, COMMON_HEIGHTS, AnyRequest, DownloadMode, DownloadRequest, LinkDownloadRequest, PlaylistDownloadRequest, PlaylistInfo, PlaylistMedia,
+    AUDIO_BITRATES, COMMON_HEIGHTS, AnyRequest, DownloadMode, DownloadRequest, LinkDownloadRequest, Photo, PhotoFormat, PlaylistDownloadRequest, PlaylistInfo, PlaylistMedia,
     PlaylistQuality, StreamPreference, SubtitleFormat, SubtitleSource, Trim, VideoInfo, VideoQuality, estimate_audio_size_bytes, format_duration, format_size, parse_timestamp,
 )
 from . import pictures
+from .photo_grid import PhotoGrid
 from .sizes import SizeReader
 from .style import L, M, S
 from .tasks import Task
@@ -27,15 +28,19 @@ from .themes import Colours
 from .widgets import Button, ElidedButton, ElidedLabel, IconButton, ModeButton, Picker, ProgressLine, Switch, Themed, Thumbnail, TickDelegate, label, set_role
 
 MODES = (
-    (DownloadMode.VIDEO, "video", "Video"), (DownloadMode.AUDIO, "audio", "Audio"), (DownloadMode.THUMBNAIL, "thumbnail", "Thumbnail"),
+    (DownloadMode.VIDEO, "video", "Video"), (DownloadMode.AUDIO, "audio", "Audio"), (DownloadMode.PHOTOS, "photos", "Photos"), (DownloadMode.THUMBNAIL, "thumbnail", "Thumbnail"),
     (DownloadMode.SUBTITLES, "subtitles", "Subtitles"), (DownloadMode.PLAYLIST, "playlist", "Playlist"), (DownloadMode.QUEUE, "queue", "Batch"),
 )
-SINGLE_MODES = {DownloadMode.VIDEO, DownloadMode.AUDIO, DownloadMode.THUMBNAIL, DownloadMode.SUBTITLES}
+SINGLE_MODES = {DownloadMode.VIDEO, DownloadMode.AUDIO, DownloadMode.PHOTOS, DownloadMode.THUMBNAIL, DownloadMode.SUBTITLES}
 _FIX_LABELS = {ACTION_RETRY: "Try again", ACTION_SIGN_IN: "Sign in", ACTION_UPDATE_ENGINE: "Update and try again"}
 _HINTS = {
     DownloadMode.PLAYLIST: "Paste a link to a playlist, channel or album.",
     DownloadMode.QUEUE: "Paste several links, one per line. Each becomes its own download.",
 }
+
+
+def _counted(count: int, thing: str) -> str:
+    return f"{count} {thing}{'s' if count != 1 else ''}"
 
 
 def _heights() -> list[tuple[str, Any]]:
@@ -62,6 +67,8 @@ class Composer(QWidget, Themed):
         self._read: dict[str, VideoInfo] = {}
         self._url = ""
         self.info: VideoInfo | PlaylistInfo | None = None
+        # The videos of a post while its photos are shown.
+        self._post: PlaylistInfo | None = None
         self.picture_image: QImage | None = None
         # The media kind the user chose by hand; it stays for the next link.
         self._chosen: DownloadMode | None = None
@@ -141,12 +148,14 @@ class Composer(QWidget, Themed):
         self.message = label(role="muted", wrap=True)
         self.repair = Button("", action=self._ask_for_fix)
         self.whole = Button("Get the whole playlist instead", "quiet", "playlist", self._read_whole_playlist)
+        self.stills = Button("", "quiet", "photos", lambda: self.modes[DownloadMode.PHOTOS].click())
         texts.addWidget(self.title)
         texts.addWidget(self.meta)
         texts.addWidget(self.reading)
         texts.addWidget(self.message)
         texts.addWidget(self.repair, 0, Qt.AlignmentFlag.AlignLeft)
         texts.addWidget(self.whole, 0, Qt.AlignmentFlag.AlignLeft)
+        texts.addWidget(self.stills, 0, Qt.AlignmentFlag.AlignLeft)
         texts.addStretch(1)
         top.addLayout(texts, 1)
         self._top = QWidget()
@@ -165,9 +174,11 @@ class Composer(QWidget, Themed):
         self.videos.setMaximumHeight(280)
         self.videos.setItemDelegateForColumn(0, TickDelegate(self.videos))
         self.videos.itemChanged.connect(lambda *_: self._count_videos())
-        self.every = Switch("Select every video", True)
-        self.every.clicked.connect(self._tick_every_video)
-        self.every_label = label("All videos", "muted")
+        self.grid = PhotoGrid()
+        self.grid.ticks_changed.connect(lambda: self._fill_quality(self.quality.value))
+        self.every = Switch("Select all", True)
+        self.every.clicked.connect(self._tick_all)
+        self.every_label = label("", "muted")
         self.total = label("", "muted")
         ticks = QHBoxLayout()
         ticks.setContentsMargins(0, 0, 0, 0)
@@ -179,6 +190,7 @@ class Composer(QWidget, Themed):
         self._ticks.setLayout(ticks)
         outer.addWidget(self._ticks)
         outer.addWidget(self.videos)
+        outer.addWidget(self.grid)
 
         # Several links.
         self.batch = QPlainTextEdit()
@@ -257,6 +269,13 @@ class Composer(QWidget, Themed):
         self.subtitle_format = Picker("Subtitle format")
         self.subtitle_format.fill([("SRT, for most players", SubtitleFormat.SRT), ("VTT, for websites", SubtitleFormat.VTT)])
         add("format", "Format", self.subtitle_format)
+        self.side = Picker("Photo size")
+        self.side.fill([("Full size", 0), *((f"Up to {side} pixels", side) for side in (4096, 2048, 1080))], self._preferences.number(settings.PHOTO_SIDE, 0, 0, 20_000))
+        self.side.currentIndexChanged.connect(lambda _index: self._on_side())
+        add("side", "Size", self.side, "The longest side. Smaller copies are quicker to share")
+        self.together = Switch("A folder for each post", self._preferences.flag(settings.PHOTO_FOLDER, True))
+        self.together.toggled.connect(lambda on: self._preferences.put(settings.PHOTO_FOLDER, on))
+        add("together", "Own folder", self.together, "Keeps the photos of one post together")
         panel.hide()
         return panel
 
@@ -268,15 +287,21 @@ class Composer(QWidget, Themed):
         self._state = state
         self.card.setVisible(state != "hint")
         batch, playlist, item = state == "batch", state == "list", state == "item"
+        album = item and self._mode is DownloadMode.PHOTOS and self._photo_count > 1
         self._top.setVisible(not batch)
+        self.picture.setVisible(not album)
         self.title.setVisible(state != "reading")
         self.meta.setVisible(item or playlist or state == "reading")
         self.reading.setVisible(state == "reading")
         self.reading.set_percent(None if state == "reading" else 0.0)
         self.message.setVisible(state == "error")
         self.whole.setVisible(item and bool(getattr(self.info, "playlist_url", "")))
+        self.stills.setText(f"This also has {_counted(self._photo_count, 'photo')}" if self._photo_count else "")
+        self.stills.setVisible((item or playlist) and bool(self._photo_count) and self._mode is not DownloadMode.PHOTOS)
         self.videos.setVisible(playlist)
-        self._ticks.setVisible(playlist)
+        self.grid.setVisible(album)
+        self._ticks.setVisible(playlist or album)
+        self._shape_picture()
         self.batch.setVisible(batch)
         self._bottom.setVisible(item or playlist or batch)
         self.media.setVisible(playlist or batch)
@@ -287,6 +312,19 @@ class Composer(QWidget, Themed):
         self._sync_modes()
         self._sync_button()
         self.state_changed.emit(state)
+
+    @property
+    def _photo_count(self) -> int:
+        return len(self.info.photos) if self.info is not None else 0
+
+    def _shape_picture(self) -> None:
+        """A single photo is shown whole.  Everything else gets the shape of a video."""
+
+        width, height = 160, 90
+        if self._mode is DownloadMode.PHOTOS and self._state == "item" and self.picture_image is not None:
+            ratio = self.picture_image.width() / max(1, self.picture_image.height())
+            width, height = (220, round(220 / ratio)) if ratio > 220 / 160 else (max(90, round(160 * ratio)), 160)
+        self.picture.setFixedSize(width, max(60, height))
 
     def _show_mode(self, mode: DownloadMode) -> None:
         self._mode = mode
@@ -302,12 +340,18 @@ class Composer(QWidget, Themed):
                 blocked[DownloadMode.VIDEO] = "This link has no video"
             if not info.audio_available:
                 blocked[DownloadMode.AUDIO] = "This link has no sound"
-            if not info.thumbnail_url:
+            if not info.photos:
+                blocked[DownloadMode.PHOTOS] = "This link has no photos"
+            if info.only_photos:
+                blocked[DownloadMode.THUMBNAIL] = "Photos saves this in full size"
+            elif not info.thumbnail_url:
                 blocked[DownloadMode.THUMBNAIL] = "This link has no thumbnail"
             if not info.subtitle_tracks:
                 blocked[DownloadMode.SUBTITLES] = "This link has no subtitles"
+            if self._post is not None:
+                blocked = dict.fromkeys(SINGLE_MODES - {DownloadMode.PHOTOS}, "The videos of this post are under Playlist")
         elif self._state == "list":
-            blocked = dict.fromkeys(SINGLE_MODES, "Choose what to save in the card below")
+            blocked = dict.fromkeys(SINGLE_MODES - ({DownloadMode.PHOTOS} if self._photo_count else set()), "Choose what to save in the card below")
         for mode, button in self.modes.items():
             button.setEnabled(mode not in blocked)
             button.setToolTip(blocked.get(mode, ""))
@@ -372,12 +416,12 @@ class Composer(QWidget, Themed):
         if url == self._url and (self._task is not None or self.info is not None):
             return
         self._cancel_reading()
-        self._url, self.info, self.picture_image = url, None, None
+        self._url, self.info, self._post, self.picture_image = url, None, None, None
         self.picture.set_picture(None)
         self.picture.set_badge("")
         first = guess(url)
         self._show_mode(first.mode if first.mode is DownloadMode.PLAYLIST or self._chosen is None else self._chosen)
-        self.picture.set_icon({DownloadMode.PLAYLIST: "playlist", DownloadMode.AUDIO: "audio"}.get(first.mode, "video"))
+        self.picture.set_icon({DownloadMode.PLAYLIST: "playlist", DownloadMode.AUDIO: "audio", DownloadMode.PHOTOS: "photos"}.get(first.mode, "video"))
         self.meta.setText(f"Reading from {first.site}")
         self._show("reading")
         task = Task(lambda progress, cancelled: self._engine.inspect(url, progress=progress, cancel_check=cancelled))
@@ -427,7 +471,7 @@ class Composer(QWidget, Themed):
         self._delay.stop()
         self._cancel_reading()
         self._clear_link()
-        self._url, self.info = "", None
+        self._url, self.info, self._post = "", None, None
         for edit in (self.clip_start, self.clip_end):
             edit.clear()
         if self._mode is DownloadMode.QUEUE:
@@ -463,18 +507,25 @@ class Composer(QWidget, Themed):
         url = self._url
         pictures.fetch(info.thumbnail_url or "", info.normalized_url, lambda picture: url == self._url and self._on_picture(picture))
         if isinstance(info, PlaylistInfo):
-            self._show_mode(DownloadMode.PLAYLIST)
-            count = f"First {len(info.videos)} videos" if info.truncated else f"{len(info.videos)} video{'s' if len(info.videos) != 1 else ''}"
-            self.meta.setText(" \u00b7 ".join(part for part in (info.site, count) if part))
-            self.picture.set_icon("playlist")
-            self._read = {video.video_id: video for video in info.videos if video.qualities}
-            self._fill_media()
-            self._fill_videos(info)
-            self._fill_quality()
-            self._show("list")
-            self._show_sizes()
-            return
-        self._show_mode(self._mode_for(info))
+            self._show_list(info)
+        else:
+            self._show_item(info, self._mode_for(info))
+
+    def _show_list(self, info: PlaylistInfo) -> None:
+        self._show_mode(DownloadMode.PLAYLIST)
+        count = f"First {len(info.videos)} videos" if info.truncated else _counted(len(info.videos), "video")
+        self.meta.setText(" \u00b7 ".join(part for part in (info.site, count) if part))
+        self.picture.set_icon("playlist")
+        self._read = {video.video_id: video for video in info.videos if video.qualities}
+        self._fill_media()
+        self._fill_videos(info)
+        self._fill_quality()
+        self._show("list")
+        self._show_sizes()
+
+    def _show_item(self, info: VideoInfo, mode: DownloadMode) -> None:
+        self._show_mode(mode)
+        self.grid.show_photos(info.photos, info.normalized_url)
         self._ask_for_sizes(info)
         self._describe_item()
         self.picture.set_badge("" if info.is_live else format_duration(info.duration))
@@ -489,7 +540,9 @@ class Composer(QWidget, Themed):
     def _describe_item(self) -> None:
         info = self.info
         if isinstance(info, VideoInfo):
-            self.meta.setText(" \u00b7 ".join(part for part in (info.site, info.uploader, "Live now" if info.is_live else "", "getting the sizes" if self._sizing else "") if part))
+            photos = info.photos if self._mode is DownloadMode.PHOTOS else ()
+            what = _counted(len(photos), "photo") if len(photos) > 1 else photos[0].dimensions if photos else ""
+            self.meta.setText(" \u00b7 ".join(part for part in (info.site, info.uploader, what, "Live now" if info.is_live else "", "getting the sizes" if self._sizing else "") if part))
 
     def _ask_for_sizes(self, info: VideoInfo) -> None:
         """The card is shown at once; what takes longer to find out follows."""
@@ -508,6 +561,7 @@ class Composer(QWidget, Themed):
         self._sizing = None
         quality, language = self.quality.value, next((track.language_code for track in getattr(self.info, "audio_tracks", ()) if track.format_id == self.track.value), "")
         self.info = info
+        self.grid.update_photos(info.photos)
         self._describe_item()
         self._fill_tracks(info, language)
         self._sync_modes()
@@ -517,13 +571,14 @@ class Composer(QWidget, Themed):
     def _on_picture(self, picture: QImage) -> None:
         self.picture_image = picture
         self.picture.set_picture(picture)
+        self._shape_picture()
 
     def _mode_for(self, info: VideoInfo) -> DownloadMode:
         """What the user chose by hand, when the link has it."""
 
         possible = {
-            DownloadMode.VIDEO: bool(info.qualities), DownloadMode.AUDIO: info.audio_available, DownloadMode.THUMBNAIL: bool(info.thumbnail_url),
-            DownloadMode.SUBTITLES: bool(info.subtitle_tracks),
+            DownloadMode.VIDEO: bool(info.qualities), DownloadMode.AUDIO: info.audio_available, DownloadMode.PHOTOS: bool(info.photos),
+            DownloadMode.THUMBNAIL: bool(info.thumbnail_url) and not info.only_photos, DownloadMode.SUBTITLES: bool(info.subtitle_tracks),
         }
         if self._chosen is not None and possible[self._chosen]:
             return self._chosen
@@ -541,8 +596,17 @@ class Composer(QWidget, Themed):
                 self.batch.setPlainText(self._url)
             self._cancel_reading()
             self._clear_link()
-            self._url, self.info = "", None
+            self._url, self.info, self._post = "", None, None
             self._open_batch()
+        elif isinstance(self.info, PlaylistInfo) and mode is DownloadMode.PHOTOS:
+            # A post with several videos and photos.
+            self._cancel_reading()
+            self._post, self.info = self.info, self.info.album
+            self._show_item(self.info, mode)
+        elif self._post is not None and mode is DownloadMode.PLAYLIST:
+            self._cancel_reading()
+            self.info, self._post = self._post, None
+            self._show_list(self.info)
         elif isinstance(self.info, VideoInfo) and mode is DownloadMode.PLAYLIST:
             if self.info.playlist_url:
                 self._read_whole_playlist()
@@ -550,6 +614,7 @@ class Composer(QWidget, Themed):
             self._show_mode(self._mode_for(self.info))
             self.meta.setText("This link is a single video, not a playlist")
         elif isinstance(self.info, VideoInfo):
+            self._describe_item()
             self._fill_quality()
             self._show("item")
         elif self._state in {"batch", "hint"}:
@@ -564,7 +629,7 @@ class Composer(QWidget, Themed):
     def _fill_media(self) -> None:
         entries = [("Video", DownloadMode.VIDEO), ("Audio", DownloadMode.AUDIO), ("Subtitles", DownloadMode.SUBTITLES)]
         if self._mode is DownloadMode.QUEUE:
-            entries.append(("Thumbnail", DownloadMode.THUMBNAIL))
+            entries += [("Photos", DownloadMode.PHOTOS), ("Thumbnail", DownloadMode.THUMBNAIL)]
         self.media.fill(entries, self.media.value or self._chosen or guess(self._url).mode)
 
     def _saving(self) -> DownloadMode:
@@ -610,18 +675,24 @@ class Composer(QWidget, Themed):
                 entries += [(f"{track.display_name}, automatic", (SubtitleSource.AUTO, track.language_code)) for track in automatic]
             else:
                 entries = [("Written by the author", (SubtitleSource.MANUAL, "")), ("English, automatic", (SubtitleSource.AUTO, "en")), ("Arabic, automatic", (SubtitleSource.AUTO, "ar"))]
+        elif kind is DownloadMode.PHOTOS:
+            entries = self._photo_formats(self._chosen_photos())
+            select = next((choice for choice in PhotoFormat if choice.value == self._preferences.text(settings.PHOTO_FORMAT)), PhotoFormat.ORIGINAL)
         if chosen is not None and any(chosen == value for _, value in entries):
             select = chosen
         self.quality.fill(entries, select)
         self.quality.setVisible(bool(entries))
         self._sync_rows()
-        self._sync_button()
+        self._count_photos()
         self._show_sizes()
 
     def _on_quality(self) -> None:
         value = self.quality.value
         if self._saving() is DownloadMode.AUDIO and isinstance(value, int):
             self._preferences.put(settings.LAST_BITRATE, value)
+        elif isinstance(value, PhotoFormat):
+            self._preferences.put(settings.PHOTO_FORMAT, value.value)
+            self._count_photos()
         elif value is not None and hasattr(value, "height") and value.height:
             self._preferences.put(settings.LAST_QUALITY, value.height)
         self._sync_rows()
@@ -646,6 +717,8 @@ class Composer(QWidget, Themed):
             "original": item and kind is DownloadMode.VIDEO and bool(self.track.value),
             "cover": kind is DownloadMode.AUDIO,
             "format": kind is DownloadMode.SUBTITLES,
+            "side": kind is DownloadMode.PHOTOS,
+            "together": kind is DownloadMode.PHOTOS and (not item or self._photo_count > 1),
         }
         for name, widgets in self._rows.items():
             for widget in widgets:
@@ -653,6 +726,46 @@ class Composer(QWidget, Themed):
         self.more.setVisible(any(useful.values()))
         if not any(useful.values()):
             self._options.hide()
+
+    # ----------------------------------------------------------------- photos
+
+    def _chosen_photos(self) -> list[Photo]:
+        photos = self.info.photos if isinstance(self.info, VideoInfo) else ()
+        ticked = set(self.grid.ticked())
+        return [photo for number, photo in enumerate(photos) if number in ticked or len(photos) == 1]
+
+    def _weight(self, photos: list[Photo]) -> int:
+        """What these photos take on disk, as long as they are saved as they are."""
+
+        side = self.side.value
+        untouched = all(photo.size and (not side or max(photo.width or side + 1, photo.height or side + 1) <= side) for photo in photos)
+        return sum(photo.size or 0 for photo in photos) if untouched else 0
+
+    def _photo_formats(self, photos: list[Photo]) -> list[tuple[str, Any]]:
+        """The formats to choose from, without those that would change nothing."""
+
+        kinds = {photo.extension for photo in photos}
+        kind = next(iter(kinds))[1:].upper() if len(kinds) == 1 else ""
+        weight = self._weight(photos) if len(photos) == 1 else 0
+        entries: list[tuple[str, Any]] = [(" \u00b7 ".join(part for part in ("Original", kind, format_size(weight) if weight else "") if part), PhotoFormat.ORIGINAL)]
+        if kinds != {".jpg"}:
+            entries.append(("JPG, opens everywhere", PhotoFormat.JPG))
+        if kinds != {".png"}:
+            entries.append(("PNG, a larger file", PhotoFormat.PNG))
+        return entries
+
+    def _on_side(self) -> None:
+        self._preferences.put(settings.PHOTO_SIDE, self.side.value or 0)
+        if self._saving() is DownloadMode.PHOTOS:
+            self._fill_quality(self.quality.value)
+
+    def _count_photos(self) -> None:
+        if self._mode is DownloadMode.PHOTOS and self._photo_count > 1:
+            chosen = self._chosen_photos()
+            self._show_count(len(chosen), self._photo_count, "photo")
+            weight = self._weight(chosen) if self.quality.value is PhotoFormat.ORIGINAL else 0
+            self.total.setText(format_size(weight) if weight else "")
+        self._sync_button()
 
     # ----------------------------------------------------------------- videos
 
@@ -685,7 +798,17 @@ class Composer(QWidget, Themed):
         rows = (self.videos.topLevelItem(index) for index in range(self.videos.topLevelItemCount()))
         return tuple(row.data(0, Qt.ItemDataRole.UserRole) for row in rows if row.checkState(0) is Qt.CheckState.Checked and row.flags() & Qt.ItemFlag.ItemIsUserCheckable)
 
-    def _tick_every_video(self) -> None:
+    def _show_count(self, ticked: int, total: int, thing: str) -> None:
+        self.every.blockSignals(True)
+        self.every.setChecked(ticked == total)
+        self.every.blockSignals(False)
+        self.every._set_position(1.0 if ticked == total else 0.0)
+        self.every_label.setText(f"All {_counted(total, thing)}" if ticked == total else f"{ticked} of {_counted(total, thing)}")
+
+    def _tick_all(self) -> None:
+        if self._mode is DownloadMode.PHOTOS:
+            self.grid.tick_all(self.every.isChecked())
+            return
         state = Qt.CheckState.Checked if self.every.isChecked() else Qt.CheckState.Unchecked
         self.videos.blockSignals(True)
         for index in range(self.videos.topLevelItemCount()):
@@ -697,12 +820,7 @@ class Composer(QWidget, Themed):
 
     def _count_videos(self) -> None:
         if isinstance(self.info, PlaylistInfo):
-            ticked, total = len(self._ticked()), len(self.info.selectable_videos)
-            self.every.blockSignals(True)
-            self.every.setChecked(ticked == total)
-            self.every.blockSignals(False)
-            self.every._set_position(1.0 if ticked == total else 0.0)
-            self.every_label.setText(f"All {total} videos" if ticked == total else f"{ticked} of {total} videos")
+            self._show_count(len(self._ticked()), len(self.info.selectable_videos), "video")
             self._show_total()
         self._sync_button()
 
@@ -813,9 +931,11 @@ class Composer(QWidget, Themed):
         self.where.setAccessibleName(f"Folder: {self.folder}")
 
     def set_compact(self, compact: bool) -> None:
-        """Leave the words off two buttons when there is little room."""
+        """Leave the words off two buttons, and the icons off the modes, when there is little room."""
 
         self._compact = compact
+        for button in self.modes.values():
+            button.set_compact(compact)
         self.more.setText("" if compact else "Options")
         self.more.setToolTip("Options" if compact else "")
         self.more.setAccessibleName("Options")
@@ -841,10 +961,13 @@ class Composer(QWidget, Themed):
         text, enabled = "Download", True
         if self._state == "batch":
             count = len(find_links(self.batch.toPlainText()))
-            text, enabled = (f"Download {count} link{'s' if count != 1 else ''}" if count else "Download"), bool(count)
+            text, enabled = (f"Download {_counted(count, 'link')}" if count else "Download"), bool(count)
         elif self._state == "list":
             count = len(self._ticked())
-            text, enabled = (f"Download {count} video{'s' if count != 1 else ''}" if count else "Download"), bool(count)
+            text, enabled = (f"Download {_counted(count, 'video')}" if count else "Download"), bool(count)
+        elif self._mode is DownloadMode.PHOTOS and self._photo_count > 1:
+            count = len(self.grid.ticked())
+            text, enabled = (f"Download {_counted(count, 'photo')}" if count else "Download"), bool(count)
         elif isinstance(self.info, VideoInfo):
             enabled = not self.info.is_live and (self.quality.value is not None or self._saving() is DownloadMode.THUMBNAIL)
             try:
@@ -871,16 +994,21 @@ class Composer(QWidget, Themed):
             "subtitle_format": self.subtitle_format.value, "subtitle_source": source, "embed_cover": self.cover.isChecked(),
         }
         quality = choice if kind is DownloadMode.VIDEO else None
+        saved_as: dict[str, Any] = {}
+        if kind is DownloadMode.PHOTOS:
+            saved_as = {"photo_format": choice or PhotoFormat.ORIGINAL, "photo_side": self.side.value or 0, "photo_folder": self.together.isChecked()}
         if self._state == "batch":
-            return [LinkDownloadRequest(url=url, media=kind, quality=quality, subtitle_language=language, **shared) for url in find_links(self.batch.toPlainText())]
+            return [LinkDownloadRequest(url=url, media=kind, quality=quality, subtitle_language=language, **saved_as, **shared) for url in find_links(self.batch.toPlainText())]
         if isinstance(self.info, PlaylistInfo):
             # What was read for the sizes need not be read again.
             info = replace(self.info, videos=tuple(self._read.get(video.video_id, video) for video in self.info.videos))
             return [PlaylistDownloadRequest(url=self.info.normalized_url, info=info, quality=quality, media=PlaylistMedia(kind.value), selected_video_ids=self._ticked(), **shared)]
         if isinstance(self.info, VideoInfo):
+            if kind is DownloadMode.PHOTOS and len(self.grid.ticked()) < self._photo_count:
+                saved_as["photo_numbers"] = self.grid.ticked()
             return [DownloadRequest(
                 url=self.info.normalized_url, mode=kind, info=self.info, quality=quality, subtitle_language=language, audio_track_id=self.track.value or "",
-                keep_original_audio=self.original.isChecked(), trim=self._clip() if kind in {DownloadMode.VIDEO, DownloadMode.AUDIO} else None, **shared,
+                keep_original_audio=self.original.isChecked(), trim=self._clip() if kind in {DownloadMode.VIDEO, DownloadMode.AUDIO} else None, **saved_as, **shared,
             )]
         return []
 
