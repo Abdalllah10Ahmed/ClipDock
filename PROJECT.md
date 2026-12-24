@@ -63,7 +63,7 @@ Tried with the real code of each version and a made-up release:
 | `assets` | The icon |
 | `app.py` | Starts the program |
 
-These are on the owner's PC and not in Git: `.venv` (Python packages), `vendor` (FFmpeg and QuickJS), `dist` (the finished program), `build` (scratch, can be deleted at any time) and `promo` (the owner's intro video).
+These are on the owner's PC and not in Git: `.venv` (Python packages), `vendor` (FFmpeg and QuickJS), `dist` (the finished program) and `build` (scratch, can be deleted at any time).
 
 ## Work on it
 
