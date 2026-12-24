@@ -86,8 +86,9 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
     cuts: dict[str, list[int]] = {}
     delay = 0.0
     served: list[str] = []
-    # Bytes sent of every file.
+    # Bytes sent of every file, and which part of it each call asked for: (address, start, end).
     sent: Counter[str] = Counter()
+    asked: list[tuple[str, int, int]] = []
     # Whether a part of a file can be asked for, and how long a slice takes.
     parts = True
     slice_time = 0.0
@@ -128,16 +129,17 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
             self.send_error(404)
             return
         content = file.read_bytes()
-        asked = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "") if self.parts else None
-        start = int(asked[1]) if asked else 0
-        end = min(len(content), int(asked[2]) + 1) if asked and asked[2] else len(content)
+        part = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "") if self.parts else None
+        start = int(part[1]) if part else 0
+        end = min(len(content), int(part[2]) + 1) if part and part[2] else len(content)
+        self.asked.append((path, start, end))
         if start >= len(content):
             self.send_error(416)
             return
-        self.send_response(206 if asked else 200)
+        self.send_response(206 if part else 200)
         self.send_header("Content-Type", self.guess_type(str(file)))
         self.send_header("Content-Length", str(end - start))
-        if asked:
+        if part:
             self.send_header("Content-Range", f"bytes {start}-{end - 1}/{len(content)}")
         self.end_headers()
         cut = self.cuts.get(path)
@@ -234,7 +236,7 @@ class SiteIE(InfoExtractor):
 def serve(case: unittest.TestCase, folder: Path) -> str:
     """Put a folder on a small website until the test ends.  Gives its address."""
 
-    _Handler.refusals, _Handler.instead, _Handler.moved, _Handler.cuts, _Handler.served, _Handler.sent, _Handler.delay = {}, {}, {}, {}, [], Counter(), 0.0
+    _Handler.refusals, _Handler.instead, _Handler.moved, _Handler.cuts, _Handler.served, _Handler.sent, _Handler.asked, _Handler.delay = {}, {}, {}, {}, [], Counter(), [], 0.0
     _Handler.parts, _Handler.slice_time, _Handler.browsers_only, _Handler.refusal_text = True, 0.0, False, "Refused"
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: _Handler(*args, directory=str(folder)))
     threading.Thread(target=server.serve_forever, daemon=True).start()

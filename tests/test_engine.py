@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import math
 import re
 import threading
 import time
@@ -446,8 +448,6 @@ class ClipTests(SiteTestCase):
         self.assertGreater(float(re.search(r"All:([\d.]+)", likeness)[1]), 0.9)
 
     def test_a_paused_clip_keeps_what_arrived(self) -> None:
-        self.clip("long", 3, 18, quality=None)
-        everything = sum(self.site.sent.values())
         self.site.slice_time = 0.02
         record = history.record_for(LinkDownloadRequest(site("long"), self.folder, trim=Trim(3, 18)))
         stop = threading.Event()
@@ -460,12 +460,18 @@ class ClipTests(SiteTestCase):
 
         with self.assertRaises(CancelledError):
             self.engine.download(history.request_from(record), progress=progress, cancel_check=stop.is_set)
-        kept = staging.kept_bytes(Path(record.pieces[0]))
-        self.assertGreater(kept, 1_000_000)
-        self.site.slice_time, self.site.sent = 0.0, Counter()
+        folder = Path(record.pieces[0])
+        self.assertGreater(staging.kept_bytes(folder), 1_000_000)
+        notes = [json.loads(note.read_text(encoding="utf-8")) for note in folder.glob("*.map")]
+        kept = {note["size"]: set(note["blocks"]) for note in notes}
+        self.site.slice_time, self.site.asked = 0.0, []
         path = self.engine.download(history.request_from(record)).path
         self.assertRegex(streams(path), r"Duration: 00:00:(14\.9|15\.0)")
-        self.assertLess(sum(self.site.sent.values()), everything - kept + 700_000, "the clip was fetched from the start again")
+        # How much is left depends on where FFmpeg looks, but nothing may come twice.
+        self.assertIn("/long-picture.mp4", [name for name, _, _ in self.site.asked])
+        for name, start, end in self.site.asked:
+            there = kept[(media_folder() / name.strip("/")).stat().st_size]
+            self.assertFalse(there & set(range(start // clips.BLOCK, math.ceil(end / clips.BLOCK))), f"a part of {name} was fetched again")
         self.assertEqual(self.leftovers(), [])
 
     def test_a_clip_reports_how_far_it_is(self) -> None:
