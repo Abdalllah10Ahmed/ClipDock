@@ -146,8 +146,10 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
             end, self.close_connection = min(end, start + cut[0]), True
         try:
             for place in range(start, end, 32768):
-                self.wfile.write(content[place : min(end, place + 32768)])
-                self.sent[path] += min(end, place + 32768) - place
+                piece = content[place : min(end, place + 32768)]
+                # Counted first, so that whoever has all of it finds the right number.
+                self.sent[path] += len(piece)
+                self.wfile.write(piece)
                 if self.slice_time:
                     time.sleep(self.slice_time)
         except OSError:
