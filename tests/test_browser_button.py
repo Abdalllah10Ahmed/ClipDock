@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import struct
 import subprocess
 import sys
-import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
@@ -94,42 +95,91 @@ class RegistrationTests(unittest.TestCase):
 
 
 class HandOverTests(unittest.TestCase):
-    def test_a_second_start_passes_its_link_to_the_first(self) -> None:
+    def setUp(self) -> None:
         application()
-        first, received = OnlyOne("ClipDock-test"), []
-        self.assertFalse(instance.hand_over("show", "ClipDock-test"), "nothing is running yet")
-        first.called.connect(lambda link, unread: received.append((link, unread)))
-        first.listen()
+        self.name = f"ClipDock-test-{os.getpid()}-{self._testMethodName}"
+
+    def open_one(self) -> tuple[OnlyOne, list[tuple[str, bool]]]:
+        """An open ClipDock, and what it gets to hear."""
+
+        one, heard = OnlyOne(self.name), []
+        self.addCleanup(one.close)
+        one.called.connect(lambda link, unread: heard.append((link, unread)))
+        one.listen()
+        return one, heard
+
+    def test_a_second_start_passes_its_link_to_the_first(self) -> None:
+        self.assertFalse(instance.hand_over("show", self.name), "nothing is running yet")
+        _, heard = self.open_one()
 
         # A process of its own, because that is what a second start is.
-        code = "import sys; from youtube_downloader.core.instance import hand_over; done = hand_over(sys.argv[1], 'ClipDock-test'); sys.exit(not done or 'PySide6' in sys.modules)"
+        code = "import sys; from youtube_downloader.core.instance import hand_over; done = hand_over(*sys.argv[1:]); sys.exit(not done or 'PySide6' in sys.modules)"
         for text, expected in ((browser_button.link_to("https://youtu.be/abc?t=3"), ("https://youtu.be/abc?t=3", False)), ("run something", ("", False)), (browser_button.UNREAD, ("", True))):
-            second = subprocess.Popen([sys.executable, "-c", code, text], cwd=ROOT)
-            self.assertTrue(wait(lambda: second.poll() is not None, 20))
-            self.assertEqual((second.returncode, received.pop()), (0, expected))
+            second = subprocess.Popen([sys.executable, "-c", code, text, self.name], cwd=ROOT)
+            self.assertTrue(wait(lambda: second.poll() is not None and heard, 20))
+            self.assertEqual((second.returncode, heard.pop()), (0, expected))
 
-    def test_a_window_that_does_not_react_is_not_waited_for_forever(self) -> None:
-        application()
-        first = OnlyOne("ClipDock-test-frozen")
-        first.listen()
+    def test_a_busy_window_keeps_nobody_waiting(self) -> None:
+        _, heard = self.open_one()
+        # Nobody runs the event loop of the window meanwhile.
+        self.assertTrue(instance.hand_over(browser_button.link_to("https://youtu.be/abc"), self.name))
+        self.assertEqual(heard, [])
+        self.assertTrue(wait(lambda: heard))
+        self.assertFalse(wait(lambda: len(heard) > 1, 0.1), "the link came twice")
+        self.assertEqual(heard, [("https://youtu.be/abc", False)])
+
+    def test_many_at_the_same_moment_are_all_heard_once(self) -> None:
+        _, heard = self.open_one()
+        links = [f"https://youtu.be/{number}" for number in range(12)]
+        with ThreadPoolExecutor(len(links)) as together:
+            taken = list(together.map(lambda link: instance.hand_over(browser_button.link_to(link), self.name, patience=30), links))
+        self.assertEqual(taken, [True] * len(links))
+        wait(lambda: len(heard) >= len(links))
+        self.assertEqual(sorted(heard), sorted((link, False) for link in links))
+
+    def test_a_visitor_who_says_nothing_does_not_keep_others_out(self) -> None:
+        with mock.patch.object(instance, "_VISIT", 0.2):
+            _, heard = self.open_one()
+            with open(instance._address(self.name), "r+b", buffering=0):
+                self.assertTrue(instance.hand_over("show", self.name, patience=30))
+        self.assertTrue(wait(lambda: heard))
+
+    def test_visitors_may_leave_at_any_moment(self) -> None:
+        _, heard = self.open_one()
+        for words in [b"", b"clipdock:"] * 20:
+            try:
+                with open(instance._address(self.name), "r+b", buffering=0) as visitor:
+                    visitor.write(words)
+            except OSError:
+                pass  # the one before is still being shown out
+        self.assertTrue(instance.hand_over(browser_button.UNREAD, self.name, patience=30))
+        self.assertTrue(wait(lambda: ("", True) in heard))
+
+    def test_one_that_does_not_answer_is_given_up(self) -> None:
+        # The name is there, but nobody listens.
+        kernel32 = instance._windows()
+        self.addCleanup(kernel32.CloseHandle, instance.Listener(print, self.name)._open())
         begun = time.monotonic()
-        # Nobody runs the event loop of the first one meanwhile.
-        self.assertFalse(instance.hand_over("show", "ClipDock-test-frozen", patience=0.5))
-        self.assertLess(time.monotonic() - begun, 3)
+        self.assertFalse(instance.hand_over("show", self.name, patience=0.3))
+        self.assertLess(time.monotonic() - begun, 5)
 
-    def test_a_window_that_was_busy_still_gets_the_link_once(self) -> None:
-        application()
-        first, received, answers = OnlyOne("ClipDock-test-busy"), [], []
-        first.called.connect(lambda link, unread: received.append(link))
-        first.listen()
-        with mock.patch.object(instance, "_KNOCK", 0.3):
-            second = threading.Thread(target=lambda: answers.append(instance.hand_over(browser_button.link_to("https://youtu.be/abc"), "ClipDock-test-busy")))
-            second.start()
-            time.sleep(0.8)  # long enough for several knocks
-            self.assertTrue(wait(lambda: answers, 10))
-        second.join()
-        wait(lambda: False, 0.1)
-        self.assertEqual((answers, received), ([True], ["https://youtu.be/abc"]))
+    def test_one_that_is_closing_leaves_the_link_to_the_second(self) -> None:
+        one, heard = self.open_one()
+        with open(instance._address(self.name), "r+b", buffering=0), ThreadPoolExecutor(1) as elsewhere:
+            second = elsewhere.submit(instance.hand_over, "show", self.name, 30)
+            time.sleep(0.1)  # it waits for its turn
+            one.close()
+            self.assertFalse(second.result(10))
+        self.assertFalse(wait(lambda: heard, 0.1))
+
+    def test_the_next_one_takes_over_when_the_first_ends(self) -> None:
+        with mock.patch.object(instance, "_RETRY", 0.05):
+            first, heard_first = self.open_one()
+            _, heard = self.open_one()
+            first.close()
+            self.assertTrue(wait(lambda: instance.hand_over("show", self.name)))
+        self.assertTrue(wait(lambda: heard))
+        self.assertEqual((heard_first, heard), ([], [("", False)]))
 
     def test_the_second_start_does_not_load_the_window(self) -> None:
         with mock.patch("youtube_downloader.core.instance.hand_over", return_value=True) as handed, mock.patch("youtube_downloader.gui.app.run", side_effect=AssertionError("opened")):

@@ -17,7 +17,7 @@ A few things have a file of their own because they are more than a call to yt-dl
 - `core/clips.py` cuts a part out of a video. FFmpeg reads the file through a small local server that only fetches the pieces it asks for, keeps them for a pause, and knows how far it is.
 - `core/measure.py` asks the servers for the sizes that a site leaves out. `gui/sizes.py` does the same for a playlist, a few videos at a time.
 - `core/photos.py` knows pictures: what a file really is, where the largest version of it lives, and which pictures of a page are photos and not buttons. `gui/photo_grid.py` shows them.
-- `core/instance.py` hands a link to the window that is already open. It runs before Qt is loaded, so the browser button feels immediate.
+- `core/instance.py` hands a link to the window that is already open. The second start does this before Qt is loaded, so the browser button feels immediate. The open window listens on a thread of its own, with Windows' named pipes; Qt's `QLocalServer` did the same but crashed when a visitor left at the wrong moment.
 - `core/dependencies.py` finds FFmpeg or fetches it, going on from the same byte after a pause or a lost connection. `gui/first_start.py` shows that on the first start. Until FFmpeg is there, `gui/downloads.py` keeps what needs it in the queue.
 
 ## When a site says no

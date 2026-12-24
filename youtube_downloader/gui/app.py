@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QIcon
-from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
 from ..core.binaries import find_ffmpeg, find_icon, find_quickjs
@@ -16,40 +15,29 @@ from ..core.logging_setup import configure_logging
 from ..core.network import prefer_answering_addresses
 from .main_window import APP_NAME, MainWindow
 
-_HELLO_LIMIT = 8192
-
 
 class OnlyOne(QObject):
     """Receives what a second start hands over to the window that is open."""
 
     # A link, and whether there should have been one.
     called = Signal(str, bool)
+    # The same as it was said, on its way from the listener's thread to this one.
+    _said = Signal(str)
 
     def __init__(self, channel: str) -> None:
         super().__init__()
-        self._channel = channel
-        self._server = QLocalServer(self)
-        self._server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
-        self._server.newConnection.connect(self._answer)
+        self._said.connect(self._on_said, Qt.ConnectionType.QueuedConnection)
+        self._listener = instance.Listener(self._said.emit, channel)
 
     def listen(self) -> None:
-        QLocalServer.removeServer(self._channel)
-        self._server.listen(self._channel)
+        self._listener.start()
 
-    def _answer(self) -> None:
-        while (socket := self._server.nextPendingConnection()) is not None:
-            socket.readyRead.connect(lambda socket=socket: self._read(socket))
-            socket.disconnected.connect(socket.deleteLater)
-            if socket.bytesAvailable():
-                self._read(socket)
+    def close(self) -> None:
+        self._listener.close()
 
-    def _read(self, socket: QLocalSocket) -> None:
-        text = bytes(socket.read(_HELLO_LIMIT).data()).decode("utf-8", "replace")
-        if text:
-            socket.write(b"ok")
-            socket.flush()
-            # Checked again: another program could connect here as well.
-            self.called.emit(link_from(text), text == browser_button.UNREAD)
+    def _on_said(self, text: str) -> None:
+        # Checked again: another program could connect here as well.
+        self.called.emit(link_from(text), text == browser_button.UNREAD)
 
 
 def _application() -> QApplication:
@@ -85,6 +73,7 @@ def run(link: str = "", *, unread: bool = False) -> int:
             window.receive(link, unread)
         return app.exec()
     finally:
+        only.close()
         log.logger.info("application_stopped")
         log.close()
 
