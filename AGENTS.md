@@ -9,7 +9,7 @@ The rules that matter most:
 - Talk to the owner in short, simple English, and say plainly what was not checked.
 - The program is for everyday users: short words, calm looks, no adverts, no tracking, no logins.
 - Keep all seven modes, the installer's file name and its `ProductAppId`.
-- Run the tests before you call something done: `.\.venv\Scripts\python.exe -m unittest discover -s tests -t .`
+- Run the tests before you call something done: `.\.venv\Scripts\python.exe -m unittest discover -s tests -t .` After a push, wait until they pass on GitHub too.
 - Do not run a build or the installed ClipDock against the owner's own settings; set `LOCALAPPDATA` to a scratch folder first.
 - Scratch files go into `build`, which Git ignores, and are deleted when you are done.
 - When something changes, update "Where it stands" in PROJECT.md and `dev/CHANGELOG.md`.

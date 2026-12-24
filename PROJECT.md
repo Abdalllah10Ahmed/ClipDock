@@ -20,29 +20,19 @@ A free Windows app: paste a link, get the file. It saves videos, music, photos, 
 
 *Written on 24 December 2026. Change this part whenever it stops being true.*
 
-- **What users have:** 0.5.3, released on 15 November 2026.
-- **What is next:** 0.6.0, a rewrite of the window and the engine. It is finished but **not released**. [dev/CHANGELOG.md](dev/CHANGELOG.md) lists what is in it.
-- **On GitHub:** `main` holds the code of 0.6.0 up to commit `2e98d05`. GitHub's test run failed there, because one test read a file that only exists after a build. The commits after it correct that and are not uploaded yet.
-- **The finished installer** is `dist\ClipDock-Setup.exe` on the owner's PC, built from `2e98d05` (SHA-256 `5c75d1aef1e96d9700facac246004881f9dce385b7a1a99926417d5f30f15ef0`). Nothing the program itself uses has changed since. `dist` is not in Git; `scripts\build_installer.ps1` makes it again.
+- **The latest release is 0.6.0,** published on 24 December 2026. It is a rewrite of the window and the engine; [dev/CHANGELOG.md](dev/CHANGELOG.md) lists what is in it. The release before it was 0.5.3.
+- **`main` is what was released.** Nothing is half done, so the next version starts from here.
+- **What to do next is open.** The ideas are under "What has been decided". The next thing to need attention is probably a site that changed, see "Known limits".
 
-Checked for 0.6.0: all tests, in the project and in a fresh copy of it; updating from 0.5.3 while the old version was open; a real download with the finished program; and 136 links to real sites, of which 134 worked ([docs/SITES.md](docs/SITES.md)).
+Checked for 0.6.0: all tests, on the owner's PC, in a fresh copy of the project and on GitHub; updating from 0.5.3 while the old version was open; a real download with the finished program; and 136 links to real sites, of which 134 worked ([docs/SITES.md](docs/SITES.md)).
 
 Not checked: the blur of the Glass theme on a real screen, the browser button in Edge and Firefox, and a real Windows 10 computer.
 
-### What is left to do
+### What people with an older version see
 
-1. Wait for the owner to say that it may be published. Until then nothing is uploaded.
-2. Push `main` and wait until GitHub's tests pass.
-3. Make the release, see "Making a release" in [dev/ARCHITECTURE.md](dev/ARCHITECTURE.md).
-4. Look at the update notice in an older version, then bring this page up to date.
-
-### What people with an older version will see
-
-Tried with the real code of each version and a made-up release:
-
-| Version | What happens once 0.6.0 is released |
+| Version | What happens |
 | --- | --- |
-| 0.5.1 to 0.5.3 | A notice at the start; one click installs it |
+| 0.5.1 to 0.5.3 | A notice at the start; one click installs the new version |
 | 0.4.0 to 0.5.0 | A notice at the start. The built-in download fails, because it does not know the address GitHub uses today, so they have to get the installer from the release page |
 | 0.3.0 | A notice at the start that leads to the release page |
 | 0.2.0 | Only when they choose "Check for updates" |
@@ -79,7 +69,7 @@ In PowerShell, in the project folder:
 
 Running it from the source uses the same settings and list of downloads as the installed ClipDock. To keep them apart, set `LOCALAPPDATA` to another folder first. The tests do that by themselves.
 
-A test may only use files that are in Git. Before pushing, run them in a fresh clone with `vendor` copied in: the pictures `assets\app-*.png`, for example, are made by a build and are missing there.
+A test may only use files that are in Git, and may not expect a generated video to have an exact size: every computer encodes it a little differently. Before pushing, run them in a fresh clone with `vendor` copied in. The pictures `assets\app-*.png`, for example, are made by a build and are missing there.
 
 ## What has been decided
 
