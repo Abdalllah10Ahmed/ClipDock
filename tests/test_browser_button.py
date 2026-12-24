@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import struct
 import subprocess
 import sys
 import unittest
@@ -136,6 +137,18 @@ class AddressBarTests(unittest.TestCase):
             self.assertEqual(address_bar.page_in_front(0.0), "")
 
 
+def picture_in_the_icon(size: int) -> bytes:
+    """One of the pictures inside assets/app.ico, which every copy of the project has."""
+
+    icon = (ROOT / "assets/app.ico").read_bytes()
+    count, = struct.unpack_from("<H", icon, 4)
+    for place in range(6, 6 + 16 * count, 16):
+        width, *_, length, start = struct.unpack_from("<BBBBHHII", icon, place)
+        if width == size:
+            return icon[start : start + length]
+    raise AssertionError(f"the icon has no picture of {size} pixels")
+
+
 class PageTests(unittest.TestCase):
     def test_both_buttons_use_the_address_clipdock_listens_for(self) -> None:
         for name in ("browser/index.html", "browser/extension/background.js"):
@@ -145,7 +158,7 @@ class PageTests(unittest.TestCase):
     def test_the_button_to_import_has_the_logo(self) -> None:
         text = (ROOT / "browser/ClipDock button.html").read_text(encoding="utf-8")
         self.assertIn(f'HREF="{browser_button.THIS_PAGE}"', text)
-        self.assertEqual(base64.b64decode(re.search(r"base64,([^\"]+)", text)[1]), (ROOT / "assets/app-16.png").read_bytes())
+        self.assertEqual(base64.b64decode(re.search(r"base64,([^\"]+)", text)[1]), picture_in_the_icon(16))
 
     def test_the_extension_asks_for_no_access_to_pages(self) -> None:
         manifest = json.loads((ROOT / "browser/extension/manifest.json").read_text(encoding="utf-8"))
