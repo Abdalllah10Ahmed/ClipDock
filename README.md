@@ -8,9 +8,9 @@
 A free Windows app that saves videos, music, photos, subtitles and playlists from the web.
 
 [![CI](https://github.com/Abdalllah10Ahmed/ClipDock/actions/workflows/ci.yml/badge.svg)](https://github.com/Abdalllah10Ahmed/ClipDock/actions/workflows/ci.yml)
-[![Downloads](https://img.shields.io/github/downloads/Abdalllah10Ahmed/ClipDock/total)](https://github.com/Abdalllah10Ahmed/ClipDock/releases)
+[![Downloads](https://raw.githubusercontent.com/Abdalllah10Ahmed/ClipDock/badges/downloads.svg)](https://github.com/Abdalllah10Ahmed/ClipDock/releases)
 [![Latest release](https://img.shields.io/github/v/release/Abdalllah10Ahmed/ClipDock)](https://github.com/Abdalllah10Ahmed/ClipDock/releases/latest)
-[![Licence](https://img.shields.io/github/license/Abdalllah10Ahmed/ClipDock)](LICENSE)
+[![Licence](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 
 ### [Download for Windows](https://github.com/Abdalllah10Ahmed/ClipDock/releases/latest/download/ClipDock-Setup.exe)
