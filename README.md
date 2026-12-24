@@ -26,6 +26,7 @@ Paste a link, get the file. ClipDock is a Windows app that saves videos, music, 
 ![The photos of a post](docs/screenshot-photos.png)
 ![A playlist](docs/screenshot-playlist.png)
 ![Several downloads](docs/screenshot-downloads.png)
+![The first start](docs/screenshot-first-start.png)
 
 </details>
 
@@ -34,7 +35,8 @@ Paste a link, get the file. ClipDock is a Windows app that saves videos, music, 
 Download `ClipDock-Setup.exe` from the [latest release](https://github.com/Abdalllah10Ahmed/ClipDock/releases/latest) and run it. It installs for you only and does not need an administrator.
 
 - The installer is not signed, because certificates cost money every year. Windows will say it does not know the publisher; choose **More info**, then **Run anyway**.
-- Joining video with sound, and making MP3s, needs FFmpeg. If your computer does not have it, ClipDock offers to download it (186 MB, once).
+- Joining video with sound, and making MP3s, needs FFmpeg. If your computer does not have it, ClipDock offers to download it on the first start (186 MB, once).
+- Already have an older ClipDock? It tells you about the new version when you open it. Your settings and your list of downloads stay.
 
 Windows 10 or 11, 64-bit. The Glass theme needs Windows 11.
 
@@ -42,10 +44,10 @@ Windows 10 or 11, 64-bit. The Glass theme needs Windows 11.
 
 Most of them. ClipDock uses [yt-dlp](https://github.com/yt-dlp/yt-dlp), which knows over a thousand sites, and looks for the video in the page itself when yt-dlp has no answer. [docs/SITES.md](docs/SITES.md) lists the sites that were tried with a real link, what worked, and what did not.
 
-These never will, or not without help from you:
+These do not:
 
 - **Netflix, Spotify, Disney+ and similar.** They encrypt everything (DRM). ClipDock says so and stops.
-- **Private, members-only and 18+ posts** only open when you are logged in. ClipDock can use your login from Firefox or from a cookies file; see "Videos that need an account" in Settings. Chrome and Edge do not let other programs read theirs on Windows.
+- **Private, members-only and 18+ posts** only open for people who are logged in, and ClipDock does not log in anywhere.
 - **Sites that test for a real browser**, such as IMDb or Newgrounds, turn ClipDock away.
 - **Live streams** can be saved once they have ended.
 - **Photos are never larger than what the site hands out.** Instagram, for example, makes every photo smaller when it is uploaded, and nobody can get the lost part back.
@@ -55,6 +57,12 @@ When a link fails, ClipDock says why, and offers the thing that helps if there i
 ## The browser button
 
 Settings, **Browser button**, **Set up** opens a page with a bookmark to drag into your bookmarks bar, and a small extension for Chrome, Edge and Brave. The page is only read, never saved, until you press Download.
+
+## Support
+
+A question, an idea, or a site that does not work? Write to [abdallah10ahmed10@gmail.com](mailto:abdallah10ahmed10@gmail.com).
+
+ClipDock is free and has no adverts. If it is useful to you, you can support it [with PayPal](https://paypal.me/AbdallahAhmed011). Both are in the app as well, under **Support**.
 
 ## What it sends, and where
 

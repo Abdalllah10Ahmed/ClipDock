@@ -16,6 +16,7 @@ A few things have a file of their own because they are more than a call to yt-dl
 - `core/measure.py` asks the servers for the sizes that a site leaves out. `gui/sizes.py` does the same for a playlist, a few videos at a time.
 - `core/photos.py` knows pictures: what a file really is, where the largest version of it lives, and which pictures of a page are photos and not buttons. `gui/photo_grid.py` shows them.
 - `core/instance.py` hands a link to the window that is already open. It runs before Qt is loaded, so the browser button feels immediate.
+- `core/dependencies.py` finds FFmpeg or fetches it, going on from the same byte after a pause or a lost connection. `gui/first_start.py` shows that on the first start. Until FFmpeg is there, `gui/downloads.py` keeps what needs it in the queue.
 
 ## When a site says no
 
@@ -25,7 +26,6 @@ A few things have a file of their own because they are more than a call to yt-dl
 | --- | --- |
 | `quick` | YouTube only: list the qualities without solving its JavaScript challenge |
 | none | yt-dlp as it is |
-| `sign_in` | with the user's cookies, only after the site asked and only if they set it up |
 | `impersonate` | with a browser's network fingerprint (curl_cffi) |
 | `page` | `core/pages.py` reads the page itself |
 
@@ -66,6 +66,8 @@ Whether real sites work is a different question with a different answer every we
 ## Making a release
 
 1. Update the pin in `requirements.txt`, then run `scripts\setup.ps1`, the tests and `tools\check_sites.py --report docs\SITES.md`.
-2. Change the version in `youtube_downloader/__init__.py`, `scripts/clipdock.iss` and `scripts/installer/info-before.txt`; a test compares them. Add the changes to `dev/CHANGELOG.md`.
+2. Change the version in `youtube_downloader/__init__.py` and `scripts/clipdock.iss`; a test compares them. Add the changes to `dev/CHANGELOG.md`.
 3. Run `scripts\build_installer.ps1`. It builds the program, starts it once to check it, packs it and prints the SHA-256.
-4. Attach `dist\ClipDock-Setup.exe` to a GitHub release tagged `v` and the version. The update check in the app looks for exactly that file name.
+4. Attach `dist\ClipDock-Setup.exe` to a GitHub release tagged `v` and the version, and mark it as the latest. The update check in the app, also in older versions, asks GitHub for the latest release and looks for exactly that file name.
+
+The installer's two pictures come from `tools/make_icon.py --installer-dir scripts/installer`.

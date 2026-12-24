@@ -2,7 +2,7 @@
 
 The version number lives in `youtube_downloader/__init__.py`. Releases and their installers are on [GitHub](https://github.com/Abdalllah10Ahmed/ClipDock/releases).
 
-## [0.6.0] - not released yet
+## [0.6.0] - 2026-12-24
 
 A new window, a new engine underneath it, and a lot less code. History and settings from 0.5 are kept. The old list stays beside the new one as `history.0.5.json`, since 0.5 cannot read the new one.
 
@@ -14,22 +14,24 @@ A new window, a new engine underneath it, and a lot less code. History and setti
 - **Pause and continue without losing anything.** A download goes on from the same byte, also after a restart, and its card says how far it is: "Paused, 43%, 120 MB of 280 MB".
 - **Sizes before you download,** for sites that do not state them as well, and for every video of a playlist with a total for the ticked ones.
 - **Save only a part,** such as 1:20 to 2:45, cut to the frame. Only that part is fetched, and the graphics card does the encoding where it can.
-- **The download engine updates by itself.** Newer versions of yt-dlp are fetched from PyPI, checked, tried out in a separate process and only then used. No new ClipDock is needed when a site changes.
+- **The download engine updates without a new ClipDock.** Newer versions of yt-dlp are fetched from PyPI, checked, tried out in a separate process and only then used. ClipDock tells you when there is one, or takes it by itself if you turn that on.
 - **Many more sites.** Requests can look like a browser's (curl_cffi), YouTube's challenge is solved locally (QuickJS), and when yt-dlp has no answer ClipDock reads the page itself. Threads, Reddit, Vimeo, Bloomberg, Reuters, IGN, NPR, NHL, Formula 1, Substack and others work that way now. `docs/SITES.md` has the tested list.
-- **Videos that need an account** can use your Firefox login or a cookies file. It is only sent after a site has asked for it.
 - **A browser button** that sends the open page to ClipDock and brings its window to the front.
 - **Automatic subtitles,** next to the ones authors write.
 - **Eleven themes and "match Windows",** chosen from small pictures of the window: Light, Dark, Midnight, Glass, Aurora, Dawn, Dusk, Paper, Matcha, Mocha and Pop. "Match Windows" also takes over the accent colour of Windows.
+- **A first start that explains itself.** Four short steps show how ClipDock works. If FFmpeg is missing, a card offers it, shows how far it is, and can pause it and go on from the same byte. Downloads you start meanwhile wait for it and then begin by themselves.
+- **Support.** A page with an address to write to, and a way to say thanks.
 
 ### Changed
 
-- Failures say what happened and offer the button that helps: use a login, update the engine, install FFmpeg or try again.
+- Failures say what happened and offer the button that helps: update the engine, install FFmpeg or try again.
 - A site that does not answer is given up on much sooner, dead addresses are skipped, and `http://` addresses are tried over `https://` first. On some connections that turns a minute into two seconds.
 - Playlists open without reading every video first. The sizes follow, a few at a time.
 - Short links, such as the ones phones share, are followed before anything else, so they open as what they lead to.
 - Reddit posts open much sooner, because ClipDock no longer waits to be refused before it takes the way that works without an account.
 - What the mouse is over lights up softly, and nothing keeps a coloured box after a click. Rings are only shown to people who use the keyboard.
 - Starting with Windows is off unless you tick it in the installer. If 0.5 turned it on, installing 0.6 turns it off again.
+- The installer asks two short pages instead of four, and is light or dark like Windows.
 - The program is smaller, because the parts of Qt it never used are left out.
 
 ### Fixed
