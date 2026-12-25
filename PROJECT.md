@@ -52,6 +52,7 @@ Not checked: the blur of the Glass theme on a real screen, the browser button in
 | `dev` | How it works, what changed, licences of the parts it uses |
 | `assets` | The icon |
 | `.github/workflows` | What GitHub does by itself: the tests after every push (`ci.yml`), and the count of downloads a few times an hour (`downloads.yml`) |
+| `.github/ISSUE_TEMPLATE` | The forms people fill in on GitHub: a link that does not work, another problem, an idea |
 | `app.py` | Starts the program |
 
 These are on the owner's PC and not in Git: `.venv` (Python packages), `vendor` (FFmpeg and QuickJS), `dist` (the finished program) and `build` (scratch, can be deleted at any time).

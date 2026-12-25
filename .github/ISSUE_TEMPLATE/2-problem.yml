@@ -1,0 +1,26 @@
+name: Something else is wrong
+description: It crashes, looks broken or does something strange
+labels: [bug]
+body:
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: What did you do, and what did ClipDock do? You can drag a screenshot into this box.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Your version of ClipDock
+      description: You find it in Settings, under Updates.
+      placeholder: 0.6.0
+
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Your Windows
+      options:
+        - Windows 11
+        - Windows 10

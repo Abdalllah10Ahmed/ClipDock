@@ -1,0 +1,45 @@
+name: A link does not work
+description: ClipDock cannot read it, or the download fails
+title: "Does not work: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Sites change often. In ClipDock, open **Settings**, go to **Updates** and press **Update** next to **Download engine**. That repairs most links. If it did not help, fill this in.
+
+        Everybody can read this page. For a private link, write to abdallah10ahmed10@gmail.com instead.
+
+  - type: input
+    id: link
+    attributes:
+      label: The link
+      placeholder: https://
+    validations:
+      required: true
+
+  - type: textarea
+    id: said
+    attributes:
+      label: What did ClipDock say?
+      description: Copy the message, or drag a screenshot into this box.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: open
+    attributes:
+      label: Can you open the link in your browser without signing in?
+      options:
+        - "Yes"
+        - "No"
+        - I did not try
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Your version of ClipDock
+      description: You find it in Settings, under Updates.
+      placeholder: 0.6.0

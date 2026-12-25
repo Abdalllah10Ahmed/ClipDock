@@ -1,0 +1,11 @@
+name: An idea
+description: Something ClipDock should be able to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should ClipDock do?
+      description: And what would you use it for?
+    validations:
+      required: true

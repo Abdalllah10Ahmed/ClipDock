@@ -80,7 +80,7 @@ Settings, **Browser button**, **Set up** opens a page with a bookmark to drag in
 
 ## Support
 
-A question, an idea, or a site that does not work? Write to [abdallah10ahmed10@gmail.com](mailto:abdallah10ahmed10@gmail.com).
+A question, an idea, or a site that does not work? [Fill in a short form](https://github.com/Abdalllah10Ahmed/ClipDock/issues/new/choose), or write to [abdallah10ahmed10@gmail.com](mailto:abdallah10ahmed10@gmail.com).
 
 ClipDock is free and has no adverts. If it is useful to you, you can support it [with PayPal](https://paypal.me/AbdallahAhmed011). Both are in the app as well, under **Support**.
 
