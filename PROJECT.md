@@ -79,15 +79,15 @@ A test may only use files that are in Git, and may not expect a generated video 
 
 ## The website
 
-<https://getclipdock.github.io/> is one page of plain HTML, CSS and JavaScript, with nothing to build. It has a repository of its own, [getclipdock/getclipdock.github.io](https://github.com/getclipdock/getclipdock.github.io), because GitHub gives that address, for free, only to an organization called `getclipdock`. The owner made one for it. On his PC the page is in `website`. What is pushed to its `main` is online about a minute later.
+<https://getclipdock.github.io/> is one page of plain HTML, CSS and JavaScript, with nothing to build. One moving light lies behind all of it, and it wears the colours of the look somebody picks. It has a repository of its own, [getclipdock/getclipdock.github.io](https://github.com/getclipdock/getclipdock.github.io), because GitHub gives that address, for free, only to an organization called `getclipdock`. The owner made one for it. On his PC the page is in `website`. What is pushed to its `main` is online about a minute later.
 
 The version and the size of the installer come from the latest release by themselves. The rest needs a hand when it changes in the app:
 
 | When this changes | Change this on the website |
 | --- | --- |
 | The list of sites in `docs/SITES.md` | The names and the date in `index.html`; what does not work, in `app.js` |
-| The colours in `gui/themes.py` | `looks.css`, and the list of looks in `app.js` |
-| The window | Its model, in `index.html`, `style.css` and `app.js` |
+| The colours in `gui/themes.py` | `looks.css`, the list of looks in `window.js`, and the colours of the light in `sky.js` |
+| The window | Its model, in `index.html`, `window.css` and `window.js` |
 | What people have to know before they install it | "Before you install" and "Questions" in `index.html` |
 
 It has no cookies, no trackers and nothing from other companies, and it stays that way.
