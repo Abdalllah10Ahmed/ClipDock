@@ -7,7 +7,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from youtube_downloader import __version__
+from youtube_downloader import WEBSITE, __version__
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -27,6 +27,11 @@ def setting(name: str) -> str:
 class InstallerTests(unittest.TestCase):
     def test_it_names_the_same_version_as_the_program(self) -> None:
         self.assertIn(f'#define ProductVersion "{__version__}"', SCRIPT)
+
+    def test_windows_and_the_program_know_the_same_website(self) -> None:
+        self.assertEqual(WEBSITE, "https://getclipdock.github.io/")
+        self.assertIn(f'#define ProductSite "{WEBSITE}"', SCRIPT)
+        self.assertEqual(setting("AppPublisherURL"), "{#ProductSite}")
 
     def test_an_update_replaces_the_old_version(self) -> None:
         self.assertIn('#define ProductAppId "{{00AB9811-ADF8-4A3C-AC93-3CDACB060EF1}"', SCRIPT)

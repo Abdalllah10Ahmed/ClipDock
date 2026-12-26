@@ -20,7 +20,7 @@ from youtube_downloader.core.errors import CancelledError, DependencyError, Down
 from youtube_downloader.core.history import History
 from youtube_downloader.core.models import DownloadMode, PhotoFormat, ProgressEvent, SubtitleFormat, SubtitleSource, Trim, format_size
 from youtube_downloader.core.updates import DownloadedUpdate, UpdateCheck
-from youtube_downloader.gui import first_start, main_window, support_page, themes, upkeep
+from youtube_downloader.gui import first_start, main_window, settings_page, support_page, themes, upkeep
 
 
 def link(name: str) -> str:
@@ -736,6 +736,25 @@ class SupportTests(WindowTestCase):
         with mock.patch.object(support_page.QDesktopServices, "openUrl") as opened:
             self.page.donate.click()
         self.assertEqual(opened.call_args.args[0].toString(), "https://paypal.me/AbdallahAhmed011")
+
+
+class SettingsLinkTests(WindowTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.window.nav["settings"].click()
+        self.buttons = {button.text(): button for button in self.window.settings_page.findChildren(QAbstractButton)}
+
+    def test_they_open_the_website_and_the_code(self) -> None:
+        for text, address in (("Website", "https://getclipdock.github.io/"), ("Code on GitHub", "https://github.com/Abdalllah10Ahmed/ClipDock")):
+            with self.subTest(text), mock.patch.object(settings_page.QDesktopServices, "openUrl") as opened:
+                self.buttons[text].click()
+                self.assertEqual(opened.call_args.args[0].toString(), address)
+
+    def test_they_fit_into_the_smallest_window(self) -> None:
+        self.window.resize(self.window.minimumSize())
+        self.app.processEvents()
+        last = self.buttons["Open the log folder"]
+        self.assertLessEqual(last.mapTo(self.window, last.rect().topRight()).x(), self.window.width())
 
 
 class LookTests(WindowTestCase):

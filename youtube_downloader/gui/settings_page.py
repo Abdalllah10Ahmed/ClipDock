@@ -9,7 +9,7 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
-from .. import __version__
+from .. import WEBSITE, __version__
 from ..core import browser_button, settings, ytdlp
 from ..core.binaries import find_browser_page
 from ..core.dependencies import installed_ffmpeg
@@ -74,7 +74,7 @@ class SettingsPage(QWidget):
 
         links = QHBoxLayout()
         links.setSpacing(S)
-        for text, address in (("Project page", f"https://github.com/{REPOSITORY}"), ("What changed", RELEASES_URL)):
+        for text, address in (("Website", WEBSITE), ("Code on GitHub", f"https://github.com/{REPOSITORY}"), ("What changed", RELEASES_URL)):
             links.addWidget(Button(text, "quiet", action=lambda address=address: QDesktopServices.openUrl(QUrl(address))))
         links.addWidget(Button("Open the log folder", "quiet", action=lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(default_log_directory())))))
         links.addStretch(1)

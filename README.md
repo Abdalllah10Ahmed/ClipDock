@@ -15,7 +15,7 @@ A free Windows app that saves videos, music, photos, subtitles and playlists fro
 
 ### [Download for Windows](https://github.com/Abdalllah10Ahmed/ClipDock/releases/latest/download/ClipDock-Setup.exe)
 
-[What is new](https://github.com/Abdalllah10Ahmed/ClipDock/releases/latest) &nbsp;·&nbsp; [Which sites work](docs/SITES.md) &nbsp;·&nbsp; [Support](#support)
+[Website](https://getclipdock.github.io/) &nbsp;·&nbsp; [What is new](https://github.com/Abdalllah10Ahmed/ClipDock/releases/latest) &nbsp;·&nbsp; [Which sites work](docs/SITES.md) &nbsp;·&nbsp; [Support](#support)
 
 </div>
 
@@ -45,6 +45,8 @@ A free Windows app that saves videos, music, photos, subtitles and playlists fro
 1. Copy a link in your browser.
 2. Press Ctrl+V in ClipDock. It reads the link by itself.
 3. Pick a quality if you like, and press **Download**.
+
+Want to try it first? [The website](https://getclipdock.github.io/) has a model of the window that works in your browser, with nothing to install.
 
 ## Twelve looks
 

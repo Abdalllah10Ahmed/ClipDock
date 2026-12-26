@@ -73,5 +73,6 @@ Whether real sites work is a different question with a different answer every we
 4. Push `main` and wait until the tests on GitHub pass.
 5. Make a GitHub release tagged `v` and the version, as a draft first. Attach `dist\ClipDock-Setup.exe`, compare its SHA-256, and only then publish it and mark it as the latest. The update check in the app, also in older versions, asks GitHub for the latest release and looks for exactly that file name, so a release without the file would be announced and could not be installed.
 6. Bring "Where it stands" in `PROJECT.md` up to date.
+7. Bring the website up to date. "The website" in `PROJECT.md` says what it cannot find out by itself.
 
 The installer's two pictures come from `tools/make_icon.py --installer-dir scripts/installer`.

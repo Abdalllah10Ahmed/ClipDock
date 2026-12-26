@@ -12,4 +12,4 @@ The rules that matter most:
 - Run the tests before you call something done: `.\.venv\Scripts\python.exe -m unittest discover -s tests -t .` After a push, wait until they pass on GitHub too.
 - Do not run a build or the installed ClipDock against the owner's own settings; set `LOCALAPPDATA` to a scratch folder first.
 - Scratch files go into `build`, which Git ignores, and are deleted when you are done.
-- When something changes, update "Where it stands" in PROJECT.md and `dev/CHANGELOG.md`.
+- When something changes, update "Where it stands" in PROJECT.md and `dev/CHANGELOG.md`, and look whether the website still says the truth. It is in `website`, with a Git of its own.

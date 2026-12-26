@@ -2,6 +2,12 @@
 
 The version number lives in `youtube_downloader/__init__.py`. Releases and their installers are on [GitHub](https://github.com/Abdalllah10Ahmed/ClipDock/releases).
 
+## [Unreleased]
+
+### New
+
+- **A link to the website,** <https://getclipdock.github.io/>, in Settings and in the installer.
+
 ## [0.6.0] - 2026-12-24
 
 A new window, a new engine underneath it, and a lot less code. History and settings from 0.5 are kept. The old list stays beside the new one as `history.0.5.json`, since 0.5 cannot read the new one.
@@ -353,7 +359,8 @@ First public release. Everything below is new.
 - No runtime dependency beyond PySide6 and yt-dlp; both are bundled. FFmpeg is
   the only thing ever downloaded, and only after asking.
 
-[Unreleased]: https://github.com/Abdalllah10Ahmed/ClipDock/compare/v0.5.3...HEAD
+[Unreleased]: https://github.com/Abdalllah10Ahmed/ClipDock/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Abdalllah10Ahmed/ClipDock/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/Abdalllah10Ahmed/ClipDock/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/Abdalllah10Ahmed/ClipDock/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Abdalllah10Ahmed/ClipDock/compare/v0.5.0...v0.5.1

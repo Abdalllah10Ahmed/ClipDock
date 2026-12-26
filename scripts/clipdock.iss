@@ -4,6 +4,7 @@
 #define ProductName "ClipDock"
 #define ProductVersion "0.6.0"
 #define ProductPublisher "ClipDock"
+#define ProductSite "https://getclipdock.github.io/"
 #define ProductPage "https://github.com/Abdalllah10Ahmed/ClipDock"
 #define ProductExeName "ClipDock.exe"
 ; Never change this: Windows recognises an existing installation by it.
@@ -15,8 +16,8 @@ AppName={#ProductName}
 AppVersion={#ProductVersion}
 AppVerName={#ProductName} {#ProductVersion}
 AppPublisher={#ProductPublisher}
-AppPublisherURL={#ProductPage}
-AppSupportURL={#ProductPage}#support
+AppPublisherURL={#ProductSite}
+AppSupportURL={#ProductSite}#questions
 AppUpdatesURL={#ProductPage}/releases
 AppContact=abdallah10ahmed10@gmail.com
 VersionInfoVersion={#ProductVersion}

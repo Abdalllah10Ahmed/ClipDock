@@ -8,6 +8,7 @@ A free Windows app: paste a link, get the file. It saves videos, music, photos, 
 
 | | |
 | --- | --- |
+| Website | <https://getclipdock.github.io/> |
 | Code and releases | <https://github.com/Abdalllah10Ahmed/ClipDock>, MIT licence |
 | Runs on | Windows 10 and 11, 64-bit |
 | Written in | Python 3.14, about 13,000 lines and 5,000 lines of tests. 3.11 to 3.13 should work as well, but only 3.14 is tested |
@@ -18,10 +19,11 @@ A free Windows app: paste a link, get the file. It saves videos, music, photos, 
 
 ## Where it stands
 
-*Written on 24 December 2026. Change this part whenever it stops being true.*
+*Written on 27 December 2026. Change this part whenever it stops being true.*
 
 - **The latest release is 0.6.0,** published on 24 December 2026. It is a rewrite of the window and the engine; [dev/CHANGELOG.md](dev/CHANGELOG.md) lists what is in it. The release before it was 0.5.3.
-- **`main` is what was released,** plus the count of downloads for the README. Nothing is half done, so the next version starts from here.
+- **`main` is what was released,** plus the count of downloads, the forms on GitHub, and a link to the website in Settings and in the installer, which people get with the next release. Nothing is half done, so the next version starts from here.
+- **The website is online** since 27 December 2026, see "The website".
 - **What to do next is open.** The ideas are under "What has been decided". The next thing to need attention is probably a site that changed, see "Known limits".
 
 Checked for 0.6.0: all tests, on the owner's PC, in a fresh copy of the project and on GitHub; updating from 0.5.3 while the old version was open; a real download with the finished program; and 136 links to real sites, of which 134 worked ([docs/SITES.md](docs/SITES.md)).
@@ -55,9 +57,9 @@ Not checked: the blur of the Glass theme on a real screen, the browser button in
 | `.github/ISSUE_TEMPLATE` | The forms people fill in on GitHub: a link that does not work, another problem, an idea |
 | `app.py` | Starts the program |
 
-These are on the owner's PC and not in Git: `.venv` (Python packages), `vendor` (FFmpeg and QuickJS), `dist` (the finished program) and `build` (scratch, can be deleted at any time).
+These are on the owner's PC and not in Git: `.venv` (Python packages), `vendor` (FFmpeg and QuickJS), `dist` (the finished program), `website` (the website, with a Git of its own), `promo` (the film, pictures and texts for sharing) and `build` (scratch, can be deleted at any time).
 
-On GitHub there is a second branch, `badges`. It holds one picture, the number of downloads in the README. `downloads.yml` makes it, so leave the branch alone. The badge of shields.io did this before, but it said "invalid" whenever GitHub turned shields.io down. After 60 days without any change to the project GitHub pauses the count, and the number stands still; "Enable workflow" on the Actions page starts it again.
+On GitHub there are two more branches, and both are best left alone. `website` forwards the first address of the website, `abdalllah10ahmed.github.io/ClipDock`, to the new one. `badges` holds one picture, the number of downloads in the README, and `downloads.yml` makes it. The badge of shields.io did this before, but it said "invalid" whenever GitHub turned shields.io down. After 60 days without any change to the project GitHub pauses the count, and the number stands still; "Enable workflow" on the Actions page starts it again.
 
 ## Work on it
 
@@ -74,6 +76,21 @@ In PowerShell, in the project folder:
 Running it from the source uses the same settings and list of downloads as the installed ClipDock. To keep them apart, set `LOCALAPPDATA` to another folder first. The tests do that by themselves.
 
 A test may only use files that are in Git, and may not expect a generated video to have an exact size: every computer encodes it a little differently. Before pushing, run them in a fresh clone with `vendor` copied in. The pictures `assets\app-*.png`, for example, are made by a build and are missing there. It may not count on being quick either: GitHub's computers are slower, and what passes here by luck fails there now and then.
+
+## The website
+
+<https://getclipdock.github.io/> is one page of plain HTML, CSS and JavaScript, with nothing to build. It has a repository of its own, [getclipdock/getclipdock.github.io](https://github.com/getclipdock/getclipdock.github.io), because GitHub gives that address, for free, only to an organization called `getclipdock`. The owner made one for it. On his PC the page is in `website`. What is pushed to its `main` is online about a minute later.
+
+The version and the size of the installer come from the latest release by themselves. The rest needs a hand when it changes in the app:
+
+| When this changes | Change this on the website |
+| --- | --- |
+| The list of sites in `docs/SITES.md` | The names and the date in `index.html`; what does not work, in `app.js` |
+| The colours in `gui/themes.py` | `looks.css`, and the list of looks in `app.js` |
+| The window | Its model, in `index.html`, `style.css` and `app.js` |
+| What people have to know before they install it | "Before you install" and "Questions" in `index.html` |
+
+It has no cookies, no trackers and nothing from other companies, and it stays that way.
 
 ## What has been decided
 
@@ -93,6 +110,7 @@ A test may only use files that are in Git, and may not expect a generated video 
 - No getting around copy protection (DRM), paywalls or private accounts.
 - Not in the browser stores. The button is a bookmark, or an extension people load themselves.
 - Perhaps later: skipping sponsor parts (SponsorBlock) and following channels.
+- The name stays ClipDock for now. Other apps use it too, so the website says that this one has nothing to do with them.
 
 **What must not change, or older versions lose their way**
 
