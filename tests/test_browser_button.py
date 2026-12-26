@@ -116,7 +116,7 @@ class HandOverTests(unittest.TestCase):
         code = "import sys; from youtube_downloader.core.instance import hand_over; done = hand_over(*sys.argv[1:]); sys.exit(not done or 'PySide6' in sys.modules)"
         for text, expected in ((browser_button.link_to("https://youtu.be/abc?t=3"), ("https://youtu.be/abc?t=3", False)), ("run something", ("", False)), (browser_button.UNREAD, ("", True))):
             second = subprocess.Popen([sys.executable, "-c", code, text, self.name], cwd=ROOT)
-            self.assertTrue(wait(lambda: second.poll() is not None and heard, 20))
+            self.assertTrue(wait(lambda: second.poll() is not None and heard, 20), (text, second.poll(), heard))
             self.assertEqual((second.returncode, heard.pop()), (0, expected))
 
     def test_a_busy_window_keeps_nobody_waiting(self) -> None:

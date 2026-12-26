@@ -479,7 +479,8 @@ class ClipTests(SiteTestCase):
         seen = []
         self.engine.download(LinkDownloadRequest(site("long"), self.folder, trim=Trim(3, 18)), progress=seen.append)
         percents = [event.percent for event in seen if event.message == clips.SAVING and event.percent]
-        self.assertGreater(len(set(percents)), 3)
+        # FFmpeg speaks twice a second, so a quick computer hears less from it.
+        self.assertGreater(len(set(percents)), 1, "the bar does not move")
         self.assertEqual(percents, sorted(percents))
         self.assertTrue(any(event.done and event.size and not event.exact for event in seen))
 
